@@ -288,6 +288,7 @@
       "freezingF":       32,
       "bitterFeelsF":    20,
       "dangerousFeelsF": 10,
+      "icySnowfallIn": 0.1,
       "pavedLocations": ["canal-walk", "manchester-floodwall-walk", "virginia-capital-trail"]
     }
   }

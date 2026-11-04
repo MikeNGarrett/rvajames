@@ -62,6 +62,8 @@ const coldSeasonSchema = z.object({
     freezingF: z.number(),
     bitterFeelsF: z.number(),
     dangerousFeelsF: z.number(),
+    /** Daily snowfall (in) at or above which a day is "icy" (Phase 2 day summary). */
+    icySnowfallIn: z.number(),
     pavedLocations: z.array(z.string()),
   }),
 });

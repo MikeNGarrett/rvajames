@@ -3,6 +3,11 @@ import { createServerClient } from '@/lib/supabase/server';
 import type { Json } from '@/lib/supabase/types';
 import type { RunResult } from './run';
 import { USER_AGENT } from './user-agent';
+import {
+  OpenMeteoDailySchema,
+  summarizeWeatherDays,
+  type WeatherDaySummary,
+} from '@/lib/safety/weather-days';
 
 const NWS_HEADERS = { 'User-Agent': USER_AGENT, Accept: 'application/json' };
 
@@ -54,10 +59,15 @@ const OPEN_METEO_HOURLY_URL =
   'https://api.open-meteo.com/v1/forecast' +
   '?latitude=37.54&longitude=-77.43' +
   '&hourly=uv_index,relative_humidity_2m,wind_speed_10m,precipitation_probability,temperature_2m' +
+  // Cold-season Phase 2: daily lows/highs, feels-like range, snowfall and the
+  // day's weather code for today + 3 days (the app's date window). Same
+  // request, a few hundred bytes — far lighter than the NWS gridpoint feed.
+  '&daily=temperature_2m_min,temperature_2m_max,apparent_temperature_min,apparent_temperature_max,snowfall_sum,weather_code' +
   '&temperature_unit=fahrenheit' +
   '&wind_speed_unit=mph' +
+  '&precipitation_unit=inch' +
   '&timezone=America/New_York' +
-  '&forecast_days=2';
+  '&forecast_days=4';
 
 const HourlyPeriodSchema = z.object({
   number: z.number(),
@@ -81,6 +91,8 @@ const HourlyForecastSchema = z.object({
 // Defensive: Open-Meteo is generally reliable but their schema can grow
 // new fields; we only consume what we need.
 const OpenMeteoHourlySchema = z.object({
+  // Optional so a daily-block hiccup never costs us the hourly data.
+  daily: OpenMeteoDailySchema.optional(),
   hourly: z.object({
     time:                       z.array(z.string()),
     uv_index:                   z.array(z.number().nullable()),
@@ -101,12 +113,18 @@ export interface OpenMeteoHour {
   ambientF:    number | null;   // cross-check vs NWS temperature
 }
 
+interface OpenMeteoResult {
+  hourly: OpenMeteoHour[];
+  /** Per-day summary (America/New_York days); [] when the daily block is missing. */
+  daily:  WeatherDaySummary[];
+}
+
 /**
- * Fetch hourly weather forecast from Open-Meteo. Returns null on any
- * failure — never throws — so the NWS ingest can continue with the
+ * Fetch the hourly + daily weather forecast from Open-Meteo. Returns null on
+ * any failure — never throws — so the NWS ingest can continue with the
  * supplemental data omitted rather than failing the whole cron run.
  */
-async function fetchOpenMeteoHourly(): Promise<OpenMeteoHour[] | null> {
+async function fetchOpenMeteoHourly(): Promise<OpenMeteoResult | null> {
   try {
     const resp = await fetch(OPEN_METEO_HOURLY_URL, {
       headers: { Accept: 'application/json' },
@@ -125,7 +143,7 @@ async function fetchOpenMeteoHourly(): Promise<OpenMeteoHour[] | null> {
     const h = parsed.data.hourly;
     // Zip parallel arrays into a single records list, slice to the
     // same 24h horizon as the NWS hourly forecast.
-    return h.time.slice(0, 24).map((t, i) => ({
+    const hourly = h.time.slice(0, 24).map((t, i) => ({
       time:        t,
       uv:          h.uv_index[i]                   ?? null,
       humidityPct: h.relative_humidity_2m[i]       ?? null,
@@ -133,6 +151,9 @@ async function fetchOpenMeteoHourly(): Promise<OpenMeteoHour[] | null> {
       precipPct:   h.precipitation_probability[i]  ?? null,
       ambientF:    h.temperature_2m[i]             ?? null,
     }));
+    const daily = parsed.data.daily ? summarizeWeatherDays(parsed.data.daily) : [];
+    if (!parsed.data.daily) console.warn('[nws] Open-Meteo response had no daily block; day summary omitted');
+    return { hourly, daily };
   } catch (err) {
     console.warn(`[nws] Open-Meteo fetch threw; skipping supplemental data: ${String(err)}`);
     return null;
@@ -186,7 +207,7 @@ export async function runNwsIngestion(): Promise<RunResult> {
   // --- Hourly forecast snapshot (NWS) + UV (Open-Meteo) in parallel ---
   // Open-Meteo's UV pull is independent of NWS; running them concurrently
   // saves ~300 ms on the cron's total runtime under typical latency.
-  const [hourlyResp, openMeteoHourly] = await Promise.all([
+  const [hourlyResp, openMeteo] = await Promise.all([
     fetch(NWS_HOURLY_URL, {
       headers: NWS_HEADERS,
       signal:  AbortSignal.timeout(15_000),
@@ -218,7 +239,14 @@ export async function runNwsIngestion(): Promise<RunResult> {
           // apparent-temp, wet-bulb) handle null gracefully — UV
           // penalty becomes neutral; apparent-temp falls back to
           // ambient; etc.
-          payload: { periods: next24, open_meteo_hourly: openMeteoHourly } as Json,
+          // daily_summary (cold-season Phase 2): today + 3 days of lows,
+          // highs, feels-like, snow and freezing precip → the frost / icy /
+          // severe tiers in coldExposureStatus. [] when unavailable.
+          payload: {
+            periods: next24,
+            open_meteo_hourly: openMeteo?.hourly ?? null,
+            daily_summary: openMeteo?.daily ?? [],
+          } as unknown as Json,
           air_temp_f: airTempF,
           precip_in: precipPct !== null ? precipPct / 100 : null,
         });
