@@ -6,6 +6,18 @@
 
 import thresholds from './thresholds.json';
 import type { UpstreamCsoSignal } from './upstream-cso';
+import type { AgeBucket } from '@/lib/url-state';
+import { classifyAlert, advisoryAppliesTo } from './alerts';
+import {
+  coldWaterVerdict,
+  coldWaterCardReason,
+  isImmersionActivity,
+  isWaterEdgeActivity,
+  isPavedLocation,
+  type ResolvedWater,
+  type WaterBand,
+} from './cold-season';
+import { combineVerdicts, ACTIVITY_ORDER, LOCATION_ORDER, type Contribution } from './combine';
 
 /**
  * SafetyStatus includes 'closed' for locations that are operationally
@@ -20,12 +32,6 @@ import type { UpstreamCsoSignal } from './upstream-cso';
  */
 export type SafetyStatus = 'safe' | 'caution' | 'danger' | 'closed';
 
-/** Worst-of helper: danger > caution > safe. 'closed' is handled separately. */
-function worst(a: SafetyStatus, b: SafetyStatus): SafetyStatus {
-  if (a === 'danger' || b === 'danger') return 'danger';
-  if (a === 'caution' || b === 'caution') return 'caution';
-  return 'safe';
-}
 
 // ─── Individual rule functions ────────────────────────────────────────────────
 
@@ -74,16 +80,6 @@ export function bacterialStatus(
   return 'safe';
 }
 
-/**
- * Status based on water temperature.
- */
-export function waterTempStatus(waterTempF: number | null): SafetyStatus | 'unknown' {
-  if (waterTempF === null) return 'unknown';
-  if (waterTempF < thresholds.swim.cold_water_no_swim_f) return 'danger';
-  if (waterTempF < thresholds.swim.cold_water_caution_f) return 'caution';
-  return 'safe';
-}
-
 // ─── Rapids class ────────────────────────────────────────────────────────────
 
 export type RapidsClassValue = 'I-II' | 'II-III' | 'III-IV' | 'IV-V';
@@ -121,141 +117,213 @@ export interface RiverwideActivityStatus {
   baseReason:  string; // deterministic reason; AI rewrites as a friendly note
 }
 
-export interface RiverwideInput {
-  upriverGageFt:          number;
-  waterTempF:             number | null;
-  rain48hIn:              number;
-  activeCSOAdvisory:      boolean;
+export type ActivityVerdictStatus = 'safe' | 'caution' | 'deny';
+
+/**
+ * Near-river cold exposure tier (coldExposureStatus). 'watch' is banner-only
+ * and never changes a verdict; 'chilly' is notes-only (Phase 2 data).
+ */
+export type ColdTier = 'none' | 'watch' | 'chilly' | 'frost' | 'icy' | 'severe';
+
+/** How exposed a location is when it's icy: rocks/banks, unpaved trail, or paved walk. */
+export type ExposureClass = 'river-edge' | 'trail' | 'paved';
+
+/**
+ * Everything an activity verdict depends on besides the gage. Shared by the
+ * river-wide chips and every other activity so they can't disagree about the
+ * same water, weather, or sewer conditions.
+ */
+export interface ActivityContext {
+  /** Resolved water band (reading, else month fallback) — cold-water ceiling. */
+  water:             ResolvedWater;
+  /** Youngest family member — the cold-water matrix is age-aware. */
+  ageBucket:         AgeBucket;
+  rain48hIn:         number;
+  /** Per-location: an active overflow UPSTREAM of this spot. */
+  activeCSOAdvisory: boolean;
+  bacterialAdvisoryActive?: boolean;
+  /** Off-season: no bacteria testing — water contact can't be called safe. */
+  waterQualityUntested?: boolean;
   /**
-   * Deterministic severe-weather tier from severeWeatherStatus(). Storm tiers
-   * gate ALL activities (warning → deny, watch → caution); 'heat' cautions
-   * only exertion (hiking) — heat is not a reason to stay out of the water.
-   * Replaces the old hasHighSeverityAdvisory boolean, which couldn't tell a
-   * thunderstorm from a heat wave (or from a CSO advisory) and produced
-   * "stay off the river" chips during an Extreme Heat Warning.
+   * Storm/flood/heat gate from severeWeatherStatus(). Storm tiers gate ALL
+   * activities (warning → deny, watch → caution); 'heat' cautions only
+   * exertion (hiking) — heat is not a reason to stay out of the water.
    */
-  severeWeather: SevereWeatherTier;
+  severeWeather:     SevereWeatherTier;
+  /** Winter/cold gate from coldExposureStatus(). */
+  cold:              ColdTier;
+  /** Defaults to 'river-edge' (most conservative) when unknown. */
+  exposureClass?:    ExposureClass;
+}
+
+export interface RiverwideInput extends ActivityContext {
+  upriverGageFt: number;
+}
+
+type AC = Contribution<ActivityVerdictStatus>;
+
+/** Activities gated by bacteria / sewer / rain signals. */
+const WATER_CONTACT_SLUGS = new Set(['swimming', 'swim', 'wade', 'tubing', 'snorkeling']);
+const LAND_SLUGS = new Set([
+  'hiking', 'hike', 'bird-watching', 'bridge-crossing', 'belle-isle-pedestrian', 'rock-climbing',
+]);
+
+function waterContactContributions(slug: string, ctx: ActivityContext): AC[] {
+  if (!WATER_CONTACT_SLUGS.has(slug)) return [];
+  const isSwim = slug === 'swimming' || slug === 'swim';
+  const what = isSwim ? 'no swimming' : 'no water contact';
+  const out: AC[] = [];
+  if (ctx.activeCSOAdvisory) {
+    out.push({ status: 'deny', source: 'water-quality', reason: `Sewer overflow upstream — ${what} for 72 h` });
+  }
+  if (ctx.rain48hIn >= thresholds.riverWideActivities.swimming.rain48hTriggerIn) {
+    out.push({
+      status: 'deny', source: 'water-quality',
+      reason: `${ctx.rain48hIn.toFixed(1)}" rain in 48 h — bacterial contamination risk`,
+    });
+  }
+  if (ctx.bacterialAdvisoryActive) {
+    out.push({ status: 'deny', source: 'water-quality', reason: 'Bacterial water-quality advisory in effect' });
+  }
+  if (ctx.waterQualityUntested) {
+    out.push({
+      status: 'caution', source: 'water-quality',
+      reason: isSwim
+        ? 'No bacteria testing until Memorial Day — skip swimming for 3 days after rain'
+        : 'No bacteria testing until Memorial Day — skip water play for 3 days after rain',
+    });
+  }
+  return out;
+}
+
+function coldWaterContributions(slug: string, ctx: ActivityContext): AC[] {
+  const v = coldWaterVerdict(slug, ctx.water, ctx.ageBucket);
+  return v ? [{ status: v.status, reason: v.reason, source: 'cold-water' }] : [];
+}
+
+function exposureContributions(slug: string, ctx: ActivityContext): AC[] {
+  const cls = ctx.exposureClass ?? 'river-edge';
+  switch (ctx.cold) {
+    case 'severe':
+      return [{ status: 'deny', source: 'winter', reason: 'Winter warning in effect — stay home today' }];
+    case 'icy':
+      if (slug === 'rock-climbing') {
+        return [{ status: 'deny', source: 'exposure', reason: 'Icy rock — no climbing today' }];
+      }
+      if (LAND_SLUGS.has(slug) && cls === 'paved') {
+        return [{ status: 'caution', source: 'exposure', reason: 'Icy patches — paved paths only, with care' }];
+      }
+      return [{ status: 'deny', source: 'exposure', reason: 'Icy — stay away from the river area today' }];
+    case 'frost':
+      if (slug === 'rock-hopping' || slug === 'rock-hop') {
+        return [{ status: 'deny', source: 'exposure', reason: 'Frost — rocks stay slick until they warm up' }];
+      }
+      if (slug === 'rock-climbing') {
+        return [{ status: 'caution', source: 'exposure', reason: 'Cold, slick rock early — wait for it to warm up' }];
+      }
+      if (slug === 'bridge-crossing' || slug === 'belle-isle-pedestrian') {
+        return [{ status: 'caution', source: 'exposure', reason: 'Frosty bridge decks are slick early' }];
+      }
+      if ((slug === 'hiking' || slug === 'hike' || slug === 'bird-watching') && cls !== 'paved') {
+        return [{ status: 'caution', source: 'exposure', reason: 'Frosty start — slick rocks, roots and boardwalks early' }];
+      }
+      if (slug === 'fishing' || slug === 'beach-access') {
+        return [{ status: 'caution', source: 'exposure', reason: 'Frost — edges stay slick until they warm up' }];
+      }
+      return [];
+    default:
+      return [];
+  }
+}
+
+function weatherContributions(slug: string, ctx: ActivityContext): AC[] {
+  const out: AC[] = [];
+  // warning: physical hazard (lightning, flash flooding) — everything denied.
+  // watch:   conditions can turn fast — nothing better than caution.
+  // heat:    exertion hazard only — hiking cautioned; water activities keep
+  //          their water-quality/gage verdicts (a hot day is a river day).
+  if (ctx.severeWeather === 'warning') {
+    out.push({ status: 'deny', source: 'storm', reason: 'Severe weather warning — stay off the river and trails' });
+  } else if (ctx.severeWeather === 'watch') {
+    out.push({ status: 'caution', source: 'watch', reason: 'Severe weather watch — conditions can turn fast' });
+  } else if (ctx.severeWeather === 'heat' && (slug === 'hiking' || slug === 'hike')) {
+    out.push({ status: 'caution', source: 'heat', reason: 'Extreme heat — hydrate, go early or late' });
+  }
+  out.push(...exposureContributions(slug, ctx));
+  return out;
+}
+
+/** All non-gage contributions for an activity, in one place for every producer. */
+function contextContributions(slug: string, ctx: ActivityContext): AC[] {
+  return [
+    ...waterContactContributions(slug, ctx),
+    ...coldWaterContributions(slug, ctx),
+    ...weatherContributions(slug, ctx),
+  ];
 }
 
 /**
  * Returns exactly 4 river-wide activity statuses in canonical order:
  * swimming → rock-hopping → kayaking-whitewater → hiking.
  *
- * Thresholds key to USGS 02037500 (Westham upriver gauge).
- * The AI copies slug + status verbatim and writes a note field; it does not derive them.
+ * Gage thresholds key to USGS 02037500 (Westham upriver gauge). Every rule
+ * contributes {status, reason, source}; combineVerdicts picks the worst
+ * status and explains it with the highest-precedence reason at that status.
+ * The AI copies slug + status verbatim and writes a note; it never derives
+ * them (and the serve-time override enforces that).
  */
 export function riverWideActivityStatuses(input: RiverwideInput): RiverwideActivityStatus[] {
-  const { upriverGageFt, waterTempF, rain48hIn, activeCSOAdvisory, severeWeather } = input;
+  const g = input.upriverGageFt;
   const rw = thresholds.riverWideActivities;
 
-  // ── Swimming ──────────────────────────────────────────────────────────────
-  let swimStatus: 'safe' | 'caution' | 'deny' = 'safe';
-  let swimReason = `Gage ${upriverGageFt} ft — normal range`;
+  const gage: Record<RiverwideActivitySlug, AC[]> = {
+    swimming: [
+      { status: 'safe', source: 'gage', reason: `Gage ${g} ft — normal range` },
+      ...(g > rw.swimming.denyMinGageFt
+        ? [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — above ${rw.swimming.denyMinGageFt} ft swim deny threshold` } as AC]
+        : g > rw.swimming.safeMaxGageFt
+          ? [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — elevated, strong swimmers only` } as AC]
+          : []),
+    ],
+    'rock-hopping': [
+      { status: 'safe', source: 'gage', reason: `Gage ${g} ft — rocks well exposed` },
+      ...(g >= rw['rock-hopping'].denyMinGageFt
+        ? [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — rocks submerged above ${rw['rock-hopping'].denyMinGageFt} ft` } as AC]
+        : g > rw['rock-hopping'].safeMaxGageFt
+          ? [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — reduced rock exposure, slippery surfaces` } as AC]
+          : []),
+    ],
+    'kayaking-whitewater': [
+      { status: 'safe', source: 'gage', reason: `Gage ${g} ft — Class ${rapidsClass(g).class} conditions` },
+      ...(g > rw['kayaking-whitewater'].denyMinGageFt
+        ? [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — Class IV–V, expert or avoid` } as AC]
+        : g < rw['kayaking-whitewater'].safeMinGageFt
+          ? [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — low flow, rocky hazards for paddlers` } as AC]
+          : g > rw['kayaking-whitewater'].safeMaxGageFt
+            ? [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — Class III–IV, experienced paddlers only` } as AC]
+            : []),
+    ],
+    hiking: [
+      { status: 'safe', source: 'gage', reason: 'All riverside trails open' },
+      ...(g > rw.hiking.denyMinGageFt
+        ? [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — flood stage, riverside trails closed` } as AC]
+        : []),
+    ],
+  };
 
-  if (activeCSOAdvisory) {
-    swimStatus = 'deny';
-    swimReason = 'Active CSO overflow advisory — no swimming for 72 h';
-  } else if (rain48hIn >= rw.swimming.rain48hTriggerIn) {
-    swimStatus = 'deny';
-    swimReason = `${rain48hIn.toFixed(1)}" rain in 48 h — bacterial contamination risk`;
-  } else if (upriverGageFt > rw.swimming.denyMinGageFt) {
-    swimStatus = 'deny';
-    swimReason = `Gage ${upriverGageFt} ft — above ${rw.swimming.denyMinGageFt} ft swim deny threshold`;
-  } else if (waterTempF !== null && waterTempF < rw.swimming.tempMinF) {
-    swimStatus = 'caution';
-    swimReason = `Water temp ${waterTempF}°F — below ${rw.swimming.tempMinF}°F cold threshold`;
-  } else if (upriverGageFt > rw.swimming.safeMaxGageFt) {
-    swimStatus = 'caution';
-    swimReason = `Gage ${upriverGageFt} ft — elevated, strong swimmers only`;
-  }
-
-  // ── Rock-hopping ─────────────────────────────────────────────────────────
-  let rockStatus: 'safe' | 'caution' | 'deny' = 'safe';
-  let rockReason = `Gage ${upriverGageFt} ft — rocks well exposed`;
-
-  if (upriverGageFt >= rw['rock-hopping'].denyMinGageFt) {
-    rockStatus = 'deny';
-    rockReason = `Gage ${upriverGageFt} ft — rocks submerged above ${rw['rock-hopping'].denyMinGageFt} ft`;
-  } else if (upriverGageFt > rw['rock-hopping'].safeMaxGageFt) {
-    rockStatus = 'caution';
-    rockReason = `Gage ${upriverGageFt} ft — reduced rock exposure, slippery surfaces`;
-  }
-
-  // ── Kayaking / whitewater ─────────────────────────────────────────────────
-  let kayakStatus: 'safe' | 'caution' | 'deny' = 'safe';
-  let kayakReason = `Gage ${upriverGageFt} ft — Class ${rapidsClass(upriverGageFt).class} conditions`;
-
-  if (upriverGageFt > rw['kayaking-whitewater'].denyMinGageFt) {
-    kayakStatus = 'deny';
-    kayakReason = `Gage ${upriverGageFt} ft — Class IV–V, expert or avoid`;
-  } else if (upriverGageFt < rw['kayaking-whitewater'].safeMinGageFt) {
-    kayakStatus = 'caution';
-    kayakReason = `Gage ${upriverGageFt} ft — low flow, rocky hazards for paddlers`;
-  } else if (upriverGageFt > rw['kayaking-whitewater'].safeMaxGageFt) {
-    kayakStatus = 'caution';
-    kayakReason = `Gage ${upriverGageFt} ft — Class III–IV, experienced paddlers only`;
-  }
-
-  // ── Hiking ────────────────────────────────────────────────────────────────
-  let hikeStatus: 'safe' | 'caution' | 'deny' = 'safe';
-  let hikeReason = 'All riverside trails open';
-
-  if (upriverGageFt > rw.hiking.denyMinGageFt) {
-    hikeStatus = 'deny';
-    hikeReason = `Gage ${upriverGageFt} ft — flood stage, riverside trails closed`;
-  }
-
-  let verdicts: RiverwideActivityStatus[] = [
-    { slug: 'swimming',            status: swimStatus,  baseReason: swimReason },
-    { slug: 'rock-hopping',        status: rockStatus,  baseReason: rockReason },
-    { slug: 'kayaking-whitewater', status: kayakStatus, baseReason: kayakReason },
-    { slug: 'hiking',              status: hikeStatus,  baseReason: hikeReason },
-  ];
-
-  // ── Severe-weather overlay ────────────────────────────────────────────────
-  // Applied last so the chips can never contradict the headline/banner gate.
-  // warning: physical hazard (lightning, flash flooding) — everything denied.
-  // watch:   conditions can turn fast — nothing better than caution.
-  // heat:    exertion hazard only — hiking cautioned, water activities keep
-  //          their water-quality/gage verdicts (a hot day is a river day).
-  if (severeWeather === 'warning') {
-    verdicts = verdicts.map((v) => ({
-      ...v,
-      status: 'deny',
-      baseReason: 'Severe weather warning — stay off the river and trails',
-    }));
-  } else if (severeWeather === 'watch') {
-    verdicts = verdicts.map((v) =>
-      v.status === 'safe'
-        ? { ...v, status: 'caution', baseReason: 'Severe weather watch — conditions can turn fast' }
-        : v,
-    );
-  } else if (severeWeather === 'heat') {
-    verdicts = verdicts.map((v) =>
-      v.slug === 'hiking' && v.status === 'safe'
-        ? { ...v, status: 'caution', baseReason: 'Extreme heat — hydrate, go early or late' }
-        : v,
-    );
-  }
-
-  return verdicts;
+  const slugs: RiverwideActivitySlug[] = ['swimming', 'rock-hopping', 'kayaking-whitewater', 'hiking'];
+  return slugs.map((slug) => {
+    const v = combineVerdicts([...gage[slug], ...contextContributions(slug, input)], ACTIVITY_ORDER);
+    return { slug, status: v.status, baseReason: v.reason };
+  });
 }
 
 /**
- * Verdict for activity slugs not covered by riverWideActivityStatuses.
- *
- * Migration 0016 (2026-06-02) added six new activity slugs to the
- * activities table — wade, rock-climbing, fishing, snorkeling, tubing,
- * bird-watching — plus surfaced bridge-crossing, belle-isle-pedestrian,
- * and beach-access on the per-location matrix.
- *
- * 2026-06-04 update: bridge-crossing + beach-access now consume their
- * existing thresholds.json values for real verdicts. The remaining new
- * slugs (wade, rock-climbing, fishing, snorkeling, tubing, bird-watching)
- * still return a generic "safe + check site" stub — they each warrant
- * specific rules in a future round, but no specific hazard surface
- * applies to them today beyond what the global gage / temperature /
- * advisory escalation already covers at the location level.
+ * Verdict for activity slugs not covered by riverWideActivityStatuses
+ * (wade, tubing, snorkeling, fishing, kayak-flatwater, bridges, beach,
+ * rock-climbing, bird-watching). Same context contributions as the
+ * river-wide chips — the old stubs returned 'safe' regardless of cold
+ * water, storms, or sewer overflows.
  */
 export type NonRiverwideActivitySlug =
   | 'wade'
@@ -269,95 +337,83 @@ export type NonRiverwideActivitySlug =
   | 'beach-access'
   | 'kayak-flatwater';
 
-export interface NonRiverwideInput {
+export interface NonRiverwideInput extends ActivityContext {
   /** Current Westham gauge reading in ft, or null when unavailable. */
   gageFt: number | null;
+}
+
+const CHECK_SITE = 'Conditions vary — check site before visiting';
+
+function nonRiverwideGageContributions(slug: string, g: number | null): AC[] {
+  switch (slug) {
+    case 'bridge-crossing':
+    case 'belle-isle-pedestrian': {
+      // Both pedestrian bridges sit ~20 ft above the river. HEC-RAS says deck
+      // overtopping at 25 ft, but the City closed Potterfield at ~13 ft
+      // Westham during Hurricane Florence (2018) — the threshold is that
+      // operational precedent, not the physical overtopping number.
+      const out: AC[] = [{ status: 'safe', source: 'gage', reason: '' }];
+      const denyAbove = thresholds.activities.bridge_crossing.gage_deny_above_ft;
+      if (g !== null && g > denyAbove) {
+        out.push({ status: 'deny', source: 'flood', reason: `Gage ${g} ft — bridge may be closed at this stage` });
+      }
+      return out;
+    }
+    case 'beach-access': {
+      // Beach features (sand strips, low rocks, shore staging) submerge at
+      // moderate-high flows.
+      const out: AC[] = [{ status: 'safe', source: 'gage', reason: '' }];
+      if (g !== null && g > thresholds.activities.beach_access.gage_deny_above_ft) {
+        out.push({ status: 'deny', source: 'flood', reason: `Gage ${g} ft — beach access submerged` });
+      }
+      return out;
+    }
+    case 'kayak-flatwater': {
+      // Calm-water paddling (Huguenot Flatwater, Chapel Island). Narrower
+      // band than whitewater: caution above 4 ft, deny above 5.5 ft (debris,
+      // current speed near the put-in).
+      if (g === null) return [{ status: 'safe', source: 'gage', reason: '' }];
+      const kf = thresholds.activities.kayak_flatwater;
+      if (g > kf.gage_deny_above_ft) {
+        return [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — too high for calm-water paddling` }];
+      }
+      if (g > kf.gage_safe_max_ft) {
+        return [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — paddle with experience, PFD required` }];
+      }
+      return [{ status: 'safe', source: 'gage', reason: `Gage ${g} ft — calm conditions, PFD required` }];
+    }
+    case 'wade':
+    case 'tubing':
+    case 'snorkeling': {
+      // In-water activities share the swimming gage thresholds.
+      if (g === null) return [{ status: 'safe', source: 'gage', reason: CHECK_SITE }];
+      const sw = thresholds.riverWideActivities.swimming;
+      if (g > sw.denyMinGageFt) {
+        return [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — current too strong for water play` }];
+      }
+      if (g > sw.safeMaxGageFt) {
+        return [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — stronger current, stay in the shallows` }];
+      }
+      return [{ status: 'safe', source: 'gage', reason: `Gage ${g} ft — normal range` }];
+    }
+    case 'rock-climbing':
+    case 'fishing':
+    case 'bird-watching':
+      return [{ status: 'safe', source: 'gage', reason: CHECK_SITE }];
+    default:
+      return [{ status: 'safe', source: 'gage', reason: '' }];
+  }
 }
 
 export function nonRiverwideActivityVerdict(
   slug: string,
   input: NonRiverwideInput,
-): { status: 'safe' | 'caution' | 'deny'; baseReason: string } {
-  switch (slug) {
-    case 'bridge-crossing':
-    case 'belle-isle-pedestrian': {
-      // Both pedestrian bridges (Potterfield + Belle Isle Pedestrian) sit
-      // ~20 ft above the river. The HEC-RAS model says deck overtopping at
-      // 25 ft, but the City has demonstrated they'll close the bridge below
-      // overtopping during severe events (Hurricane Florence Sep 2018
-      // closed Potterfield at ~13 ft Westham per local recall). The
-      // bridge_crossing.gage_deny_above_ft threshold reflects this
-      // operational precedent, not the physical overtopping number.
-      if (input.gageFt === null) return { status: 'safe', baseReason: '' };
-      const denyAbove = thresholds.activities.bridge_crossing.gage_deny_above_ft;
-      if (input.gageFt > denyAbove) {
-        return {
-          status: 'deny',
-          baseReason: `Gage ${input.gageFt} ft — bridge may be closed at this stage`,
-        };
-      }
-      return { status: 'safe', baseReason: '' };
-    }
-    case 'beach-access': {
-      // Shore/beach access. Existing threshold from thresholds.json:
-      // gage_deny_above_ft 8 ft — beach features (sand strips, low rocks,
-      // shore staging areas) become submerged at moderate-high flows.
-      // Per-location nuance (Pony Pasture's beach_submerge_ft 6.0,
-      // Browns Island's riverbank_inundate_ft 11.0) is not consumed here;
-      // those are descriptive informational fields and are surfaced via
-      // location.flood_close_ft when they translate to a closure.
-      if (input.gageFt === null) return { status: 'safe', baseReason: '' };
-      const denyAbove = thresholds.activities.beach_access.gage_deny_above_ft;
-      if (input.gageFt > denyAbove) {
-        return {
-          status: 'deny',
-          baseReason: `Gage ${input.gageFt} ft — beach access submerged`,
-        };
-      }
-      return { status: 'safe', baseReason: '' };
-    }
-    case 'kayak-flatwater': {
-      // Calm-water paddling — Huguenot Flatwater (upstream of the falls) and
-      // Chapel Island (tidal launch). Distinct from kayak-rapids which models
-      // Westham gauge → rapids class for whitewater. For flatwater, the
-      // gauge still escalates conditions (debris, current speed near put-in)
-      // but the band is narrower: safe through ~4 ft, caution through 5.5,
-      // deny above 5.5 (where flatwater carries debris and current speeds
-      // become unsafe for beginners even in calm-water pools).
-      if (input.gageFt === null) return { status: 'safe', baseReason: '' };
-      const kf = thresholds.activities.kayak_flatwater;
-      if (input.gageFt > kf.gage_deny_above_ft) {
-        return {
-          status: 'deny',
-          baseReason: `Gage ${input.gageFt} ft — too high for calm-water paddling`,
-        };
-      }
-      if (input.gageFt > kf.gage_safe_max_ft) {
-        return {
-          status: 'caution',
-          baseReason: `Gage ${input.gageFt} ft — paddle with experience, PFD required`,
-        };
-      }
-      return {
-        status: 'safe',
-        baseReason: `Gage ${input.gageFt} ft — calm conditions, PFD required`,
-      };
-    }
-    case 'wade':
-    case 'rock-climbing':
-    case 'fishing':
-    case 'snorkeling':
-    case 'tubing':
-    case 'bird-watching':
-      // No specific gauge-based rule yet. The global gage-band logic at
-      // the location level (combinedLocationStatus) already escalates the
-      // whole location to caution/danger when conditions warrant, so the
-      // user sees the warning at the tile level; the per-activity verdict
-      // here defaults to 'safe' with a check-site note.
-      return { status: 'safe', baseReason: 'Conditions vary — check site before visiting' };
-    default:
-      return { status: 'safe', baseReason: '' };
-  }
+): { status: ActivityVerdictStatus; baseReason: string } {
+  const v = combineVerdicts(
+    [...nonRiverwideGageContributions(slug, input.gageFt), ...contextContributions(slug, input)],
+    ACTIVITY_ORDER,
+  );
+  return { status: v.status, baseReason: v.reason };
 }
 
 // ─── Combined status ──────────────────────────────────────────────────────────
@@ -372,7 +428,6 @@ export interface CombinedStatus {
 
 export interface MetroStateInput {
   gageFt: number | null;
-  waterTempF?: number | null;
   precip48hIn?: number | null;
 }
 
@@ -390,145 +445,174 @@ export interface OperationalStatusOverride {
   affects: string | null;
 }
 
+export interface LocationStatusInput {
+  metro:          MetroStateInput;
+  /** Advisories with their scope; water-quality ones carry location_ids. */
+  advisories:     Array<{ kind: string; severity: string; headline: string; location_ids?: string[] | null }>;
+  locationId?:    string | null;
+  locationSlug:   string;
+  /** All activity slugs at this location (location_activities, not tags, not age-filtered). */
+  activitySlugs:  string[];
+  water:          ResolvedWater;
+  cold?:          ColdTier;
+  operationalStatus?: OperationalStatusOverride | null;
+  upstreamCso?:   UpstreamCsoSignal | null;
+}
+
+type LC = Contribution<SafetyStatus>;
+
+const SWIM_SLUGS = new Set(['swim', 'tubing', 'snorkeling']);
+
+/** Paved walks stay usable when it's icy; river-edge spots don't. */
+export function locationExposureClass(slug: string, activitySlugs: string[]): ExposureClass {
+  if (isPavedLocation(slug)) return 'paved';
+  if (activitySlugs.some((s) => isImmersionActivity(s) || isWaterEdgeActivity(s))) return 'river-edge';
+  return 'trail';
+}
+
+const DEFAULT_LABEL: Record<SafetyStatus, string> = {
+  closed:  'Access closed',
+  danger:  'Check advisories',
+  caution: 'Use caution',
+  safe:    'Good conditions',
+};
+
 /**
- * Combines all rules and returns the worst status plus a human-readable reason.
- * Used by LocationCard to produce a deterministic status pill without AI.
+ * Location card status. Every rule contributes {status, reason, label,
+ * source}; combineVerdicts takes the worst status and explains it with the
+ * highest-precedence reason at that status, so the card's reason and label
+ * always describe the status they sit next to.
  *
- * When `operationalStatus` is provided:
- *   - 'closed' / 'closed_indefinite': returns { status: 'closed' } immediately.
- *   - 'restricted': escalates to caution + prepends the restriction note.
- *   - 'open': no override.
- *
- * When `upstreamCso` is provided and count > 0, swimming locations are
- * escalated to 'caution' (but never below an existing 'danger' or 'closed').
+ * Cards are age-independent (age lives in the activity chips). Cold water
+ * caps a card at caution, and only where people get in the water — red is
+ * reserved for hazards to being there at all (flood, storm, winter).
  */
-export function combinedLocationStatus(
-  metro: MetroStateInput,
-  advisories: Array<{ kind: string; severity: string; headline: string }>,
-  locationSlug: string,
-  operationalStatus?: OperationalStatusOverride | null,
-  upstreamCso?: UpstreamCsoSignal | null,
-  locationTags?: string[],
-): CombinedStatus {
+export function combinedLocationStatus(input: LocationStatusInput): CombinedStatus {
+  const { metro, operationalStatus, activitySlugs, locationSlug } = input;
+
   // ── Operational closure takes precedence over everything ──────────────────
   if (
     operationalStatus &&
-    (operationalStatus.kind === 'closed' ||
-      operationalStatus.kind === 'closed_indefinite')
+    (operationalStatus.kind === 'closed' || operationalStatus.kind === 'closed_indefinite')
   ) {
-    const scopeLabel = operationalStatus.affects
-      ? `${operationalStatus.affects}: `
-      : '';
+    const scopeLabel = operationalStatus.affects ? `${operationalStatus.affects}: ` : '';
     return {
       status: 'closed',
       reason: `${scopeLabel}${operationalStatus.reason}`,
       label:  'Access closed',
     };
   }
+
   const loc = thresholds.locations[locationSlug as keyof typeof thresholds.locations];
+  const immersion = activitySlugs.some(isImmersionActivity);
+  const hasSwim = activitySlugs.some((s) => SWIM_SLUGS.has(s));
+  const c: LC[] = [];
+  const g = metro.gageFt;
 
-  // 1. Gage height (primary signal)
-  const gageStatus = gageHeightStatus(metro.gageFt);
-  let status: SafetyStatus = gageStatus === 'unknown' ? 'caution' : gageStatus;
-  let reason = metro.gageFt === null
-    ? 'No gage data — check conditions before visiting'
-    : metro.gageFt > thresholds.gage.high_max_ft
-      ? `Gage ${metro.gageFt} ft — above ${thresholds.gage.high_max_ft} ft high threshold`
-      : metro.gageFt > thresholds.gage.elevated_max_ft
-        ? `Gage ${metro.gageFt} ft — above ${thresholds.gage.elevated_max_ft} ft elevated threshold`
-        : metro.gageFt > thresholds.gage.normal_max_ft
-          ? `Gage ${metro.gageFt} ft — slightly elevated, use caution`
-          : `Gage ${metro.gageFt} ft — normal range`;
-
-  // 2. Flood closure (location-specific)
+  // 1. Flood closure (location-specific). Pushed FIRST: it ties the global
+  //    high-water danger on status and source, and combineVerdicts keeps the
+  //    earliest of equal contributions — the specific "closes this location"
+  //    reason should win over the generic gage threshold.
   if (
-    metro.gageFt !== null &&
-    loc &&
-    'flood_close_ft' in loc &&
-    typeof loc.flood_close_ft === 'number' &&
-    metro.gageFt >= loc.flood_close_ft
+    g !== null && loc && 'flood_close_ft' in loc &&
+    typeof loc.flood_close_ft === 'number' && g >= loc.flood_close_ft
   ) {
-    status = 'danger';
-    reason = `Gage ${metro.gageFt} ft — ${loc.flood_close_ft} ft closes this location`;
+    c.push({ status: 'danger', source: 'flood', reason: `Gage ${g} ft — ${loc.flood_close_ft} ft closes this location`, label: 'High water' });
   }
 
-  // 3. High-severity NON-CSO advisory (severe weather, water quality) overrides
-  // to danger metro-wide. CSO is excluded here and handled per-location in
-  // step 4 — sewer overflows flow downstream, so a metro CSO doesn't make EVERY
-  // location unsafe. Flagging unaffected spots produced the contradiction of a
-  // "no swimming for 72 h" header on cards that also read "No overflows
-  // upstream", and "no swimming" on non-swim sites. The top-of-page CsoBanner
-  // still carries the metro-wide CSO warning, so this doesn't under-warn.
-  // Heat alerts are also excluded: the hazard is heat illness, not the river —
-  // an Extreme Heat Warning shouldn't paint every location card red (observed
-  // live 2026-07-02). Heat surfaces via the metro heat banner + hiking caution.
-  const severeNonCso = advisories.find(
-    (a) =>
-      (a.severity === 'high' || a.severity === 'extreme') &&
-      a.kind !== 'cso_overflow' &&
-      !isHeatAlert(a.headline),
-  );
-  if (severeNonCso) {
-    status = 'danger';
-    reason = severeNonCso.headline;
+  // 2. Gage height (baseline + primary signal)
+  if (g === null) {
+    c.push({ status: 'caution', source: 'gage', reason: 'No gage data — check conditions before visiting', label: 'Use caution' });
+  } else if (g > thresholds.gage.high_max_ft) {
+    c.push({ status: 'danger', source: 'flood', reason: `Gage ${g} ft — above ${thresholds.gage.high_max_ft} ft high threshold`, label: 'High water' });
+  } else if (g > thresholds.gage.elevated_max_ft) {
+    c.push({ status: 'caution', source: 'gage', reason: `Gage ${g} ft — above ${thresholds.gage.elevated_max_ft} ft elevated threshold`, label: 'Elevated flow' });
+  } else if (g > thresholds.gage.normal_max_ft) {
+    c.push({ status: 'caution', source: 'gage', reason: `Gage ${g} ft — slightly elevated, use caution`, label: 'Elevated flow' });
+  } else {
+    c.push({ status: 'safe', source: 'gage', reason: `Gage ${g} ft — normal range`, label: 'Good conditions' });
   }
 
-  // 4. CSO — per-location via the upstream signal, NOT the metro-wide advisory
-  // list. A location is only affected when an overflow is active UPSTREAM of it
-  // (contamination flows downstream). Swim spots → no-swimming (danger);
-  // non-swim river access → avoid water contact (caution).
-  const upstreamCsoCount = upstreamCso?.count ?? 0;
-  const isSwimmingLocation = locationTags?.includes('swimming') ?? false;
-  if (upstreamCsoCount > 0) {
-    if (isSwimmingLocation) {
-      status = worst(status, 'danger');
-      reason = 'Sewer overflow upstream — no swimming for 72 h';
-    } else {
-      status = worst(status, 'caution');
-      reason = 'Sewer overflow upstream — avoid water contact for 72 h';
-    }
-  }
-
-  // 5. Post-rain swim hold
-  const rainStatus = postRainSwimStatus(metro.precip48hIn);
-  status = worst(status, rainStatus);
-  if (rainStatus === 'caution' && status === 'caution') {
-    reason = `${(metro.precip48hIn ?? 0).toFixed(1)}" recent rain — 72 h swim hold`;
-  }
-
-  // 6. Water temperature
-  if (metro.waterTempF !== undefined && metro.waterTempF !== null) {
-    const tempStatus = waterTempStatus(metro.waterTempF);
-    if (tempStatus !== 'unknown') {
-      status = worst(status, tempStatus);
-      if (tempStatus === 'danger' && metro.waterTempF < thresholds.swim.cold_water_no_swim_f) {
-        reason = `Water ${metro.waterTempF}°F — cold shock risk, no swimming`;
+  // 3. Advisories, by classified family (not raw CAP severity).
+  //    Storm/flood: warning → danger, watch/advisory → caution (matches the
+  //    chips' overlay). Water quality: only at its own locations. Heat and
+  //    winter/cold/frost go through their own gates; CSO via step 4.
+  for (const a of input.advisories) {
+    if (!advisoryAppliesTo(a, input.locationId)) continue;
+    const cls = classifyAlert(a);
+    if (cls.family === 'storm' || cls.family === 'flood') {
+      const isWarning = cls.level === 'warning' || a.severity === 'extreme';
+      c.push(isWarning
+        ? { status: 'danger', source: 'storm', reason: a.headline, label: 'Severe weather' }
+        : { status: 'caution', source: 'watch', reason: a.headline, label: 'Weather watch' });
+    } else if (cls.family === 'water-quality') {
+      if (a.severity === 'high' || a.severity === 'extreme') {
+        c.push(immersion
+          ? { status: 'danger', source: 'water-quality', reason: 'Bacteria above the safe limit — no water contact', label: 'Water quality' }
+          : { status: 'caution', source: 'water-quality', reason: 'Bacteria elevated — avoid water contact', label: 'Water quality' });
+      } else if (a.severity === 'moderate' && immersion) {
+        c.push({ status: 'caution', source: 'water-quality', reason: 'Bacteria elevated — avoid water contact', label: 'Water quality' });
       }
     }
   }
 
-  // (Upstream CSO is handled in step 4 above — per-location, swim vs non-swim.)
+  // 4. CSO — per-location via the upstream signal (contamination flows
+  //    downstream). Swim spots → no swimming (danger); everywhere else →
+  //    avoid water contact (caution). Swim spots come from real activities.
+  if ((input.upstreamCso?.count ?? 0) > 0) {
+    c.push(hasSwim
+      ? { status: 'danger', source: 'water-quality', reason: 'Sewer overflow upstream — no swimming for 72 h', label: 'Sewer overflow' }
+      : { status: 'caution', source: 'water-quality', reason: 'Sewer overflow upstream — avoid water contact for 72 h', label: 'Sewer overflow' });
+  }
+
+  // 5. Post-rain swim hold
+  if (postRainSwimStatus(metro.precip48hIn) === 'caution') {
+    c.push({
+      status: 'caution', source: 'water-quality',
+      reason: `${(metro.precip48hIn ?? 0).toFixed(1)}" recent rain — 72 h swim hold`, label: 'Recent rain',
+    });
+  }
+
+  // 6. Cold water — only where people get in the water; capped at caution.
+  const coldReason = immersion ? coldWaterCardReason(input.water) : null;
+  if (coldReason) {
+    c.push({ status: 'caution', source: 'cold-water', reason: coldReason, label: 'Cold water' });
+  }
+
+  // 7. Near-river exposure (winter/cold/frost)
+  const exposure = locationExposureClass(locationSlug, activitySlugs);
+  switch (input.cold ?? 'none') {
+    case 'severe':
+      c.push({ status: 'danger', source: 'winter', reason: 'Winter warning in effect — stay home and away from the river today', label: 'Winter warning' });
+      break;
+    case 'icy':
+      c.push(exposure === 'paved'
+        ? { status: 'caution', source: 'exposure', reason: 'Icy patches — paved paths only, with care', label: 'Icy conditions' }
+        : { status: 'danger', source: 'exposure', reason: 'Icy — stay away from the river area today', label: 'Icy conditions' });
+      break;
+    case 'frost':
+      if (exposure === 'river-edge') {
+        c.push({ status: 'caution', source: 'exposure', reason: 'Frost — rocks and edges slick until they warm up', label: 'Frost' });
+      } else if (exposure === 'trail') {
+        c.push({ status: 'caution', source: 'exposure', reason: 'Frosty start — slick spots early', label: 'Frost' });
+      }
+      break;
+    default:
+      break;
+  }
+
+  const win = combineVerdicts(c, LOCATION_ORDER);
+  let status = win.status;
+  let reason = win.reason;
+  let label = win.label ?? DEFAULT_LABEL[status];
 
   // ── Restricted operational status: escalate to caution, prepend note ────
   if (operationalStatus?.kind === 'restricted') {
-    status = worst(status, 'caution');
+    if (status === 'safe') status = 'caution';
     const scope = operationalStatus.affects ? `${operationalStatus.affects} restricted` : 'Restricted access';
     reason = `${scope}; ${reason}`;
+    if (status === 'caution') label = 'Restricted access';
   }
-
-  // Derive pill label from final status + gage
-  const label =
-    status === 'danger'
-      ? metro.gageFt !== null && metro.gageFt > thresholds.gage.high_max_ft
-        ? 'High water'
-        : 'Check advisories'
-      : status === 'caution'
-        ? operationalStatus?.kind === 'restricted'
-          ? 'Restricted access'
-          : metro.gageFt !== null && metro.gageFt > thresholds.gage.normal_max_ft
-            ? 'Elevated flow'
-            : 'Use caution'
-        : 'Good conditions';
 
   return { status, reason, label };
 }
@@ -567,6 +651,11 @@ export interface RiverConditionInput {
   activeAdvisorySeverity:  'low' | 'medium' | 'high' | 'extreme' | null;
   /** Age bucket for child-friendly variant. */
   ageBucket?:              string | null;
+  /**
+   * Water band. The child copy talks about wading ("great for wading"), which
+   * is wrong in cold water — cold bands swap in season-correct copy.
+   */
+  waterBand?:              WaterBand | null;
 }
 
 type BandConfig = {
@@ -606,6 +695,22 @@ const TRANSLATIONS: Record<RiverBand, { adult: string; child: string }> = {
   flood: {
     adult: 'River is at or above flood stage — keep clear of the riverbanks.',
     child: 'River is flooding — stay away from the water entirely.',
+  },
+};
+
+/** Child copy when the water is cold — no wading suggestions. */
+const COLD_CHILD_TRANSLATIONS: Record<'cool' | 'cold', Partial<Record<RiverBand, string>>> = {
+  cool: {
+    low:      "River is low and gentle — the water's cold, so keep any wading brief.",
+    normal:   "River is running normally — the water's cold, so keep any wading brief.",
+    elevated: "River is a bit higher than usual and the water's cold — stay back from the edge.",
+    high:     "River is high and fast, and the water's cold — stay back from the edge.",
+  },
+  cold: {
+    low:      "River is low and calm — the water's too cold for wading, so stay on dry land.",
+    normal:   "River is running normally — the water's too cold for play, but the trails are good.",
+    elevated: "River is a bit higher than usual and the water's too cold — stay back from the edge.",
+    high:     "River is high and fast, and the water's too cold — stay away from the edge.",
   },
 };
 
@@ -661,7 +766,13 @@ export function riverConditionSummary(input: RiverConditionInput): RiverConditio
   // Translation
   const useChild = isChildBucket(input.ageBucket);
   const tpl = TRANSLATIONS[band];
-  const translation = useChild ? tpl.child : tpl.adult;
+  const coldKey =
+    input.waterBand === 'cool' ? 'cool'
+    : input.waterBand === 'cold' || input.waterBand === 'frigid' ? 'cold'
+    : null;
+  const translation = useChild
+    ? (coldKey ? COLD_CHILD_TRANSLATIONS[coldKey][band] : undefined) ?? tpl.child
+    : tpl.adult;
 
   return {
     band,
@@ -899,37 +1010,27 @@ export interface SevereWeatherResult {
   message: string;
 }
 
-const FLOOD_ALERT_KINDS = new Set(['flood_warning', 'flood_watch', 'flood_advisory']);
-
 /**
- * Heat-type NWS alerts (Extreme Heat Warning, Excessive Heat Warning/Watch,
- * Heat Advisory) arrive as kind 'general' with high severity — the same shape
- * as a severe-thunderstorm warning. They are NOT storm weather: the hazard is
- * heat illness, not lightning or flash flooding, and a hot day is when people
- * head TO the river. Observed live 2026-07-02: an Extreme Heat Warning drove
- * "seek shelter, stay off the river" + lightning copy site-wide. These get the
- * dedicated 'heat' tier (hydration/heat-illness messaging, exertion caution)
- * instead of the storm gate.
+ * Heat-type NWS alerts (Extreme/Excessive Heat Warning/Watch, Heat Advisory).
+ * Not storm weather: the hazard is heat illness, and a hot day is when people
+ * head TO the river. Classified by event name, so a Moderate Heat Advisory
+ * counts too (21 were missed in summer 2026 when this keyed on severity).
  */
 export function isHeatAlert(headline: string): boolean {
-  return /\b(?:extreme heat|excessive heat|heat advisory)\b/i.test(headline);
+  return classifyAlert({ kind: 'general', severity: 'moderate', headline }).family === 'heat';
 }
 
 /**
- * Deterministic severe-weather gate from active NWS alerts. Like every other
- * verdict here, the AI never decides this — it only narrates around it (and is
- * now told about it so it stops recommending activities under a watch).
+ * Deterministic storm/flood/heat gate from active NWS alerts. Like every
+ * other verdict here, the AI never decides this — it narrates around it.
  *
- *   'warning' — imminent danger: a *warning* product (flood / severe
- *               thunderstorm / tornado warning) or any extreme-severity alert.
- *   'watch'   — conditions favorable: a flood watch/advisory or severe
- *               thunderstorm watch (high-severity weather alert).
+ *   'warning' — a storm/flood *warning* product or any extreme-severity one.
+ *   'watch'   — storm/flood watch or flood advisory.
+ *   'heat'    — heat alerts only.
  *
- * Floods are keyed by `kind`. Thunderstorm/tornado alerts arrive as kind
- * 'general' (no enum value for them), so they're keyed by severity
- * (Severe/Extreme → high/extreme) plus the headline text to separate a Watch
- * from a Warning — both map to 'high'. Non-weather advisories (cso_overflow,
- * water_quality) never trigger this.
+ * Winter, cold and frost alerts are NOT storm weather — they go through
+ * coldExposureStatus (so a Freeze Warning never says "seek shelter" or
+ * talks about lightning). Classification is by event name (lib/safety/alerts).
  */
 export function severeWeatherStatus(
   advisories: SevereWeatherAdvisoryInput[],
@@ -939,19 +1040,13 @@ export function severeWeatherStatus(
   const heat: string[] = [];
 
   for (const a of advisories) {
-    const isFlood = FLOOD_ALERT_KINDS.has(a.kind);
-    const isSevereGeneral =
-      a.kind === 'general' && (a.severity === 'high' || a.severity === 'extreme');
-    if (!isFlood && !isSevereGeneral) continue; // not a severe-weather alert
-
-    if (!isFlood && isHeatAlert(a.headline)) {
+    const cls = classifyAlert(a);
+    if (cls.family === 'heat') {
       heat.push(a.headline);
-      continue; // heat is not storm weather — never the watch/warning gate
+      continue;
     }
-
-    const headline = a.headline.toLowerCase();
-    const isWarning =
-      a.kind === 'flood_warning' || a.severity === 'extreme' || /\bwarning\b/.test(headline);
+    if (cls.family !== 'storm' && cls.family !== 'flood') continue;
+    const isWarning = cls.level === 'warning' || a.severity === 'extreme';
     (isWarning ? warnings : watches).push(a.headline);
   }
 
@@ -979,6 +1074,87 @@ export function severeWeatherStatus(
     };
   }
   return { tier: 'none', headlines: [], message: '' };
+}
+
+export interface ColdExposureResult {
+  tier:      ColdTier;
+  /** What drove the tier: winter (snow/ice), cold (wind chill), or frost. */
+  kind:      'winter' | 'cold' | 'frost' | null;
+  /** Headlines of the alerts behind the tier, most severe first. */
+  headlines: string[];
+  /** Family-facing single line for the banner. Empty when tier === 'none'. */
+  message:   string;
+}
+
+/**
+ * Near-river winter/cold gate. Phase 1 reaches the tiers from NWS winter,
+ * cold and frost alerts; Phase 2 adds the daily weather summary (overnight
+ * low, daylight feels-like, snow/ice) — see docs/cold-season-plan.md.
+ *
+ *   severe — Winter Storm / Ice Storm / Blizzard / Snow Squall / Extreme
+ *            Cold Warning: stay home, every location.
+ *   icy    — Winter Weather / Cold Weather / Freezing Fog Advisory: stay away
+ *            from the river area (paved walks only, with care).
+ *   frost  — Freeze / Frost alerts: rocks and decks slick until they warm up.
+ *   watch  — Winter Storm / Extreme Cold Watch: banner only.
+ */
+export function coldExposureStatus(advisories: SevereWeatherAdvisoryInput[]): ColdExposureResult {
+  const severe: { headline: string; kind: 'winter' | 'cold' }[] = [];
+  const icy: { headline: string; kind: 'winter' | 'cold' }[] = [];
+  const frost: string[] = [];
+  const watch: string[] = [];
+
+  for (const a of advisories) {
+    const cls = classifyAlert(a);
+    if (cls.family === 'winter' || cls.family === 'cold') {
+      if (cls.level === 'warning') severe.push({ headline: a.headline, kind: cls.family });
+      else if (cls.level === 'watch') watch.push(a.headline);
+      else icy.push({ headline: a.headline, kind: cls.family });
+    } else if (cls.family === 'frost') {
+      frost.push(a.headline);
+    }
+  }
+
+  if (severe.length > 0) {
+    const kind = severe.some((x) => x.kind === 'winter') ? 'winter' : 'cold';
+    return {
+      tier: 'severe',
+      kind,
+      headlines: [...severe.map((x) => x.headline), ...icy.map((x) => x.headline), ...frost, ...watch],
+      message: kind === 'winter'
+        ? 'Winter storm warning — trails, rocks and riverbanks will be icy. Stay home and away from the river today.'
+        : 'Dangerous cold — stay home and away from the river today.',
+    };
+  }
+  if (icy.length > 0) {
+    const kind = icy.some((x) => x.kind === 'winter') ? 'winter' : 'cold';
+    return {
+      tier: 'icy',
+      kind,
+      headlines: [...icy.map((x) => x.headline), ...frost, ...watch],
+      message: kind === 'winter'
+        ? "Snow or ice today — stay off rocks, riverbanks and the water's edge. Paved paths only, with care."
+        : "Bitterly cold today — limit time outside and stay away from rocks and the water's edge.",
+    };
+  }
+  if (frost.length > 0) {
+    return {
+      tier: 'frost',
+      kind: 'frost',
+      headlines: [...frost, ...watch],
+      message:
+        "Freezing temperatures — rocks, bridges and boardwalks stay slick until they warm up. Keep off rocks at the water's edge.",
+    };
+  }
+  if (watch.length > 0) {
+    return {
+      tier: 'watch',
+      kind: null,
+      headlines: watch,
+      message: 'Winter weather watch — conditions could turn icy. Check before you head out.',
+    };
+  }
+  return { tier: 'none', kind: null, headlines: [], message: '' };
 }
 
 /**

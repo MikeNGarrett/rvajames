@@ -3,7 +3,20 @@ import {
   computeLocationActivities,
   type JoinedLocationActivity,
 } from './location-activities';
-import { riverWideActivityStatuses } from './rules';
+import { riverWideActivityStatuses, type NonRiverwideInput } from './rules';
+import { resolveWater } from './cold-season';
+
+// Warm summer water by default so the existing gage/age tests are unaffected
+// by the cold-water matrix; cold cases below override it.
+const ctx = (gageFt: number | null, waterTempF = 75, ageBucket: NonRiverwideInput['ageBucket'] = 'none'): NonRiverwideInput => ({
+  gageFt,
+  water: resolveWater(waterTempF, '2026-07-15'),
+  ageBucket,
+  rain48hIn: 0,
+  activeCSOAdvisory: false,
+  severeWeather: 'none',
+  cold: 'none',
+});
 
 // Build a JoinedLocationActivity entry for a test fixture.
 const la = (
@@ -18,22 +31,10 @@ const la = (
 
 // Real river-wide verdicts at a benign gauge (~3 ft) so the rules pass
 // through to safe states for activities that map to riverwide slugs.
-const rwSafe = riverWideActivityStatuses({
-  upriverGageFt: 3.0,
-  waterTempF: 75,
-  rain48hIn: 0,
-  activeCSOAdvisory: false,
-  severeWeather: 'none',
-});
+const rwSafe = riverWideActivityStatuses({ ...ctx(3.0), upriverGageFt: 3.0 });
 
 // And one at a higher-flow stage so swim/rock-hop escalate.
-const rwElevated = riverWideActivityStatuses({
-  upriverGageFt: 6.0,
-  waterTempF: 65,
-  rain48hIn: 0,
-  activeCSOAdvisory: false,
-  severeWeather: 'none',
-});
+const rwElevated = riverWideActivityStatuses({ ...ctx(6.0, 72), upriverGageFt: 6.0 });
 
 describe('computeLocationActivities', () => {
   describe('age filtering', () => {
@@ -44,7 +45,7 @@ describe('computeLocationActivities', () => {
           la('hike', 'Hiking', 2),
         ],
         ageBucket: '0-2',
-        metroState: { gageFt: 3.0 },
+        context: ctx(3.0),
         riverwideVerdicts: rwSafe,
       });
       expect(result.map((a) => a.slug)).toEqual(['wade', 'hike']);
@@ -58,7 +59,7 @@ describe('computeLocationActivities', () => {
           la('kayak-rapids', 'Kayaking', 10),
         ],
         ageBucket: '3-5',  // max age 5
-        metroState: { gageFt: 3.0 },
+        context: ctx(3.0),
         riverwideVerdicts: rwSafe,
       });
       expect(result.map((a) => a.slug)).toEqual(['wade', 'swim']);
@@ -72,7 +73,7 @@ describe('computeLocationActivities', () => {
           la('swim', 'Swimming', 5, 10),
         ],
         ageBucket: '6-9',
-        metroState: { gageFt: 3.0 },
+        context: ctx(3.0),
         riverwideVerdicts: rwSafe,
       });
       // 6-9 max is 9, override min is 10 → excluded
@@ -86,7 +87,7 @@ describe('computeLocationActivities', () => {
           la('swim', 'Swimming', 5),
         ],
         ageBucket: 'none',
-        metroState: { gageFt: 3.0 },
+        context: ctx(3.0),
         riverwideVerdicts: rwSafe,
       });
       expect(result.map((a) => a.slug)).toEqual(['kayak-rapids', 'swim']);
@@ -98,7 +99,7 @@ describe('computeLocationActivities', () => {
           la('kayak-rapids', 'Kayaking', 10),
         ],
         ageBucket: '14+',
-        metroState: { gageFt: 3.0 },
+        context: ctx(3.0),
         riverwideVerdicts: rwSafe,
       });
       expect(result).toHaveLength(1);
@@ -113,7 +114,7 @@ describe('computeLocationActivities', () => {
           la('hike', 'Hiking', 2),
         ],
         ageBucket: 'none',
-        metroState: { gageFt: 3.0 },
+        context: ctx(3.0),
         riverwideVerdicts: rwSafe,
       });
       expect(result[0]).toMatchObject({
@@ -130,7 +131,7 @@ describe('computeLocationActivities', () => {
       const result = computeLocationActivities({
         locationActivities: [la('swim', 'Swimming', 5)],
         ageBucket: 'none',
-        metroState: { gageFt: 6.0 },
+        context: ctx(6.0),
         riverwideVerdicts: rwElevated,
       });
       expect(result[0].status).not.toBe('safe');
@@ -144,14 +145,27 @@ describe('computeLocationActivities', () => {
           la('bird-watching', 'Bird Watching', 0),
         ],
         ageBucket: 'none',
-        metroState: { gageFt: 3.0 },
+        context: ctx(3.0),
         riverwideVerdicts: rwSafe,
       });
-      // None of these have specific gauge logic → all safe with check-site note
-      for (const a of result) {
-        expect(a.status).toBe('safe');
-        expect(a.note).toMatch(/check site/i);
-      }
+      // Warm water, normal gage: all safe. Wading now uses the swim gage
+      // thresholds; fishing / bird-watching keep the check-site note.
+      for (const a of result) expect(a.status).toBe('safe');
+      expect(result[0].note).toMatch(/normal range/i);
+      expect(result[1].note).toMatch(/check site/i);
+      expect(result[2].note).toMatch(/check site/i);
+    });
+
+    it('cold water reaches non-riverwide activities: wading at 42°F is denied', () => {
+      const result = computeLocationActivities({
+        locationActivities: [la('wade', 'Wading', 0), la('bird-watching', 'Bird Watching', 0)],
+        ageBucket: '6-9',
+        context: ctx(3.0, 42, '6-9'),
+        riverwideVerdicts: riverWideActivityStatuses({ ...ctx(3.0, 42, '6-9'), upriverGageFt: 3.0 }),
+      });
+      expect(result[0].status).toBe('deny');
+      expect(result[0].note).toMatch(/42°F/);
+      expect(result[1].status).toBe('safe');
     });
 
     it('denies bridge-crossing above the gage_deny_above_ft threshold (13 ft Westham, Florence precedent)', () => {
@@ -161,7 +175,7 @@ describe('computeLocationActivities', () => {
           la('bridge-crossing', 'Potterfield Bridge', 3),
         ],
         ageBucket: 'none',
-        metroState: { gageFt: 14.0 }, // above the deny threshold
+        context: ctx(14.0), // above the deny threshold
         riverwideVerdicts: [],
       });
       expect(result[0].status).toBe('deny');
@@ -174,7 +188,7 @@ describe('computeLocationActivities', () => {
           la('belle-isle-pedestrian', 'Belle Isle Bridge', 3),
         ],
         ageBucket: 'none',
-        metroState: { gageFt: 6.0 },
+        context: ctx(6.0),
         riverwideVerdicts: [],
       });
       expect(result[0].status).toBe('safe');
@@ -184,7 +198,7 @@ describe('computeLocationActivities', () => {
       const result = computeLocationActivities({
         locationActivities: [la('kayak-flatwater', 'Flatwater Kayaking', 6)],
         ageBucket: 'none',
-        metroState: { gageFt: 3.0 },
+        context: ctx(3.0),
         riverwideVerdicts: [],
       });
       expect(result[0].status).toBe('safe');
@@ -195,7 +209,7 @@ describe('computeLocationActivities', () => {
       const result = computeLocationActivities({
         locationActivities: [la('kayak-flatwater', 'Flatwater Kayaking', 6)],
         ageBucket: 'none',
-        metroState: { gageFt: 5.0 },
+        context: ctx(5.0),
         riverwideVerdicts: [],
       });
       expect(result[0].status).toBe('caution');
@@ -205,7 +219,7 @@ describe('computeLocationActivities', () => {
       const result = computeLocationActivities({
         locationActivities: [la('kayak-flatwater', 'Flatwater Kayaking', 6)],
         ageBucket: 'none',
-        metroState: { gageFt: 6.0 },
+        context: ctx(6.0),
         riverwideVerdicts: [],
       });
       expect(result[0].status).toBe('deny');
@@ -216,7 +230,7 @@ describe('computeLocationActivities', () => {
       const result = computeLocationActivities({
         locationActivities: [la('beach-access', 'Beach', 0)],
         ageBucket: 'none',
-        metroState: { gageFt: 9.0 },
+        context: ctx(9.0),
         riverwideVerdicts: [],
       });
       expect(result[0].status).toBe('deny');
@@ -230,7 +244,7 @@ describe('computeLocationActivities', () => {
           la('beach-access', 'Beach', 0),
         ],
         ageBucket: 'none',
-        metroState: { gageFt: null },
+        context: ctx(null),
         riverwideVerdicts: [],
       });
       expect(result.every((a) => a.status === 'safe')).toBe(true);
@@ -246,7 +260,7 @@ describe('computeLocationActivities', () => {
           la('fishing', 'Fishing', 4),
         ],
         ageBucket: 'none',
-        metroState: { gageFt: 3.0 },
+        context: ctx(3.0),
         riverwideVerdicts: rwSafe,
       });
       expect(result.map((a) => a.slug)).toEqual(['hike', 'wade', 'fishing']);
@@ -258,7 +272,7 @@ describe('computeLocationActivities', () => {
           la('belle-isle-pedestrian', 'Belle Isle Pedestrian Bridge', 3),
         ],
         ageBucket: 'none',
-        metroState: { gageFt: 3.0 },
+        context: ctx(3.0),
         riverwideVerdicts: rwSafe,
       });
       expect(result[0].name).toBe('Belle Isle Pedestrian Bridge');

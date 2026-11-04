@@ -3,7 +3,14 @@ import type { AgeBucket } from '@/lib/url-state';
 import { getOrGenerate } from '@/lib/ai/get-or-generate';
 import type { InterpretLocationInput, WaterQualityInput } from '@/lib/ai/prompts/interpret-location';
 import { computeWqFreshness } from '@/lib/ai/prompts/interpret-location';
-import { combinedLocationStatus, severeWeatherStatus } from '@/lib/safety/rules';
+import { combinedLocationStatus, riverWideActivityStatuses } from '@/lib/safety/rules';
+import {
+  computeLocationActivities,
+  type JoinedLocationActivity,
+  type LocationActivityVerdict,
+} from '@/lib/safety/location-activities';
+import { getActiveStatusMap } from './location-status';
+import { buildMetroVerdictContext, activityContextFor } from './verdict-context';
 import { getLatestWaterQualityReading, getLatestReadingByStationCode, type WaterQualityReading } from './water-quality';
 import { getStationConfig } from '@/lib/data/station-mapping';
 import { resolveDateMode } from './date-range';
@@ -31,6 +38,12 @@ export interface LocationDetail {
     label: string;
     reason: string;
   };
+  /**
+   * Rules-engine verdict per activity for this location and age bucket —
+   * the source of truth for the activity matrix. AI notes are merged onto
+   * these; AI statuses never override them.
+   */
+  deterministicActivities: LocationActivityVerdict[];
   interpretation: {
     status: 'safe' | 'caution' | 'danger' | 'flood';
     headline: string;
@@ -145,10 +158,11 @@ export async function getLocationDetail(
     { data: advisories },
     { data: nwsSnap },
     { data: resourceRows },
+    statusMap,
   ] = await Promise.all([
     supabase
       .from('location_activities')
-      .select('activities(slug, name, min_age, requires_swim)')
+      .select('min_age_override, activities(slug, name, min_age, requires_swim)')
       .eq('location_id', loc.id),
     // Gauge data comes from the upriver gauge location, not the access point
     supabase
@@ -173,6 +187,10 @@ export async function getLocationDetail(
       .select('id, title, url, kind, sort_order')
       .eq('location_id', loc.id)
       .order('sort_order'),
+    // Operational closures — previously not applied on the detail page, so a
+    // closed location read "Good conditions" here while the homepage said
+    // closed.
+    getActiveStatusMap(new Date()),
   ]);
 
   // Fetch latest snapshot for the upriver gauge
@@ -187,10 +205,26 @@ export async function getLocationDetail(
         .limit(1)
     : { data: null };
 
-  const activities = (locActivities ?? []).flatMap((la) => {
-    const a = la.activities as { slug: string; name: string; min_age: number; requires_swim: boolean } | null;
-    return a ? [{ slug: a.slug, name: a.name, minAge: a.min_age, requiresSwim: a.requires_swim }] : [];
-  });
+  const joinedActivities: (JoinedLocationActivity & { requiresSwim: boolean })[] =
+    (locActivities ?? []).flatMap((la) => {
+      const raw = la.activities as unknown;
+      const a = (Array.isArray(raw) ? raw[0] : raw) as
+        { slug: string; name: string; min_age: number; requires_swim: boolean } | null;
+      return a
+        ? [{
+            min_age_override: la.min_age_override,
+            activity: { slug: a.slug, name: a.name, min_age: a.min_age },
+            requiresSwim: a.requires_swim,
+          }]
+        : [];
+    });
+  const activities = joinedActivities.map((la) => ({
+    slug: la.activity.slug,
+    name: la.activity.name,
+    minAge: la.min_age_override ?? la.activity.min_age,
+    requiresSwim: la.requiresSwim,
+  }));
+  const activitySlugs = activities.map((a) => a.slug);
 
   // Await the water quality and CSO fetches (all kicked off in parallel above).
   const [wqReading, upstreamWatchReading, upstreamCsoRaw] = await Promise.all([
@@ -244,22 +278,52 @@ export async function getLocationDetail(
       }
     : null;
 
-  const activeAdvisories = (advisories ?? [])
-    .filter((a) => a.location_ids.length === 0 || a.location_ids.includes(loc.id))
+  const scopedAdvisories = (advisories ?? [])
+    .filter((a) => a.location_ids.length === 0 || a.location_ids.includes(loc.id));
+  const activeAdvisories = scopedAdvisories
     .map((a) => ({ id: a.id, kind: a.kind, severity: a.severity, headline: a.headline, body: a.body }));
 
+  // Same context builder as the homepage. Water temp is the latest observed
+  // reading in both modes (AHPS has none; it moves slowly over a few days).
+  const metroCtx = buildMetroVerdictContext({
+    date,
+    waterTempF: snap?.water_temp_f ?? null,
+    advisories: scopedAdvisories,
+  });
+  const opStatus = statusMap.get(loc.id) ?? null;
+  const gageFt = snap?.gage_ft ?? null;
+
   // Deterministic status (always available, no AI)
-  const deterministicStatus = combinedLocationStatus(
-    {
-      gageFt: snap?.gage_ft ?? null,
-      waterTempF: snap?.water_temp_f ?? null,
-    },
-    activeAdvisories,
-    loc.slug,
-    undefined, // operationalOverride — handled via advisories table
-    upstreamCso ?? undefined,
-    loc.tags,
-  );
+  const deterministicStatus = combinedLocationStatus({
+    metro:         { gageFt },
+    advisories:    scopedAdvisories,
+    locationId:    loc.id,
+    locationSlug:  loc.slug,
+    activitySlugs,
+    water:         metroCtx.water,
+    cold:          metroCtx.cold.tier,
+    operationalStatus: opStatus
+      ? { kind: opStatus.kind, reason: opStatus.reason, affects: opStatus.affects }
+      : null,
+    upstreamCso,
+  });
+
+  const activityContext = activityContextFor(metroCtx, {
+    ageBucket,
+    gageFt,
+    locationSlug:      loc.slug,
+    activitySlugs,
+    activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0,
+    hasCurrentWaterQuality: wqReading !== null && wqReading.daysOld <= 14,
+  });
+  const deterministicActivities = computeLocationActivities({
+    locationActivities: joinedActivities,
+    ageBucket,
+    context: activityContext,
+    riverwideVerdicts: gageFt !== null
+      ? riverWideActivityStatuses({ ...activityContext, upriverGageFt: gageFt })
+      : [],
+  });
 
   // AI interpretation — the expensive call. Skipped server-side when the
   // page is rendering deterministic content + delegating the AI fetch to
@@ -294,7 +358,7 @@ export async function getLocationDetail(
       activeAdvisoryHeadlines: activeAdvisories.map((a) => a.headline),
       // Deterministic severe-weather gate — directs the AI to suppress activity
       // recommendations under an active NWS watch/warning.
-      severeWeather: severeWeatherStatus(activeAdvisories),
+      severeWeather: metroCtx.severe,
       availableActivitySlugs: activitySlugs,
       waterQuality: waterQualityInput,
       // Project to count-only shape for the AI prompt (sub-goal 96).
@@ -329,6 +393,7 @@ export async function getLocationDetail(
     activities,
     latestSnapshot,
     deterministicStatus,
+    deterministicActivities,
     interpretation,
     activeAdvisories,
     resources: (resourceRows ?? []).map((r) => ({

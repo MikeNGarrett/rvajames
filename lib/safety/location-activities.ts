@@ -10,14 +10,13 @@
  *     10 even though the global swim min_age is 5).
  *   - ageBucket — youngest family-member bucket from the URL state.
  *     Drives the age filter.
- *   - metroState — current upriver gauge reading. Threaded into the
- *     verdict helpers; null means we lack the data and verdicts default
- *     to safe.
- *   - riverwideVerdicts — output of riverWideActivityStatuses called
- *     ONCE per page (not per location) and reused here. Maps 4 generic
- *     slugs (swimming / rock-hopping / kayaking-whitewater / hiking) to
- *     {status, baseReason}. Slugs that aren't in this set route through
- *     nonRiverwideActivityVerdict.
+ *   - context — gauge reading plus the same water / weather / sewer /
+ *     cold-season context the river-wide chips use, so wading, tubing,
+ *     fishing etc. are judged by the same rules as swimming.
+ *   - riverwideVerdicts — output of riverWideActivityStatuses for this
+ *     location. Maps 4 generic slugs (swimming / rock-hopping /
+ *     kayaking-whitewater / hiking) to {status, baseReason}. Slugs that
+ *     aren't in this set route through nonRiverwideActivityVerdict.
  *
  * Output: an array of ActivityChip-shaped records ready for the
  * ActivityChipRow component. Caller is responsible for capping the
@@ -27,6 +26,7 @@
 import type { AgeBucket } from '@/lib/url-state';
 import {
   nonRiverwideActivityVerdict,
+  type NonRiverwideInput,
   type RiverwideActivityStatus,
 } from './rules';
 
@@ -81,16 +81,15 @@ const AGE_BUCKET_MAX: Record<AgeBucket, number> = {
 interface Args {
   locationActivities: JoinedLocationActivity[];
   ageBucket:          AgeBucket;
-  metroState: {
-    gageFt: number | null;
-  };
-  riverwideVerdicts: RiverwideActivityStatus[];
+  /** Must carry the same ageBucket — the cold-water matrix is age-aware. */
+  context:            NonRiverwideInput;
+  riverwideVerdicts:  RiverwideActivityStatus[];
 }
 
 export function computeLocationActivities({
   locationActivities,
   ageBucket,
-  metroState,
+  context,
   riverwideVerdicts,
 }: Args): LocationActivityVerdict[] {
   const ageMax = AGE_BUCKET_MAX[ageBucket];
@@ -118,7 +117,7 @@ export function computeLocationActivities({
         // riverWideActivityStatuses was called. Fall through to non-RW.
       }
       // Non-riverwide path (wade, fishing, bridge-crossing, etc.).
-      const v = nonRiverwideActivityVerdict(slug, { gageFt: metroState.gageFt });
+      const v = nonRiverwideActivityVerdict(slug, context);
       return {
         slug,
         name:   la.activity.name,

@@ -5,7 +5,8 @@ import { getActiveStatusMap } from './location-status';
 import { getForecast } from './forecast';
 import { getAllLatestWaterQualityReadings } from './water-quality';
 import type { NoaaAhpsForecastPoint, NoaaAhpsPayload } from '@/lib/ingest/noaa-ahps';
-import { combinedLocationStatus, riverWideActivityStatuses, severeWeatherStatus, type SafetyStatus } from '@/lib/safety/rules';
+import { combinedLocationStatus, riverWideActivityStatuses, type SafetyStatus } from '@/lib/safety/rules';
+import { buildMetroVerdictContext, activityContextFor } from './verdict-context';
 import {
   computeLocationActivities,
   type LocationActivityVerdict,
@@ -399,7 +400,7 @@ async function getObservedTodayData(
       .order('name'),
     supabase
       .from('advisories')
-      .select('id, kind, severity, headline, body')
+      .select('id, kind, severity, headline, body, location_ids')
       .or(`effective_to.is.null,effective_to.gte.${now.toISOString()}`)
       .order('severity', { ascending: false }),
     getMetroRiverState(),
@@ -420,8 +421,8 @@ async function getObservedTodayData(
   const activeAdvisoryList = (advisories ?? []).map((a) => ({
     id: a.id, kind: a.kind, severity: a.severity, headline: a.headline, body: a.body,
   }));
-  const advisoriesForRules = activeAdvisoryList.map((a) => ({
-    kind: a.kind, severity: a.severity, headline: a.headline,
+  const advisoriesForRules = (advisories ?? []).map((a) => ({
+    kind: a.kind, severity: a.severity, headline: a.headline, location_ids: a.location_ids,
   }));
 
   const upriverGageFt   = metroState.upriver.gageFt;
@@ -447,14 +448,11 @@ async function getObservedTodayData(
   // _csoMapPopulated is the resolved tuple list; map it.
   const upstreamCsoMap = new Map<string, UpstreamCsoSignal | null>(_csoMapPopulated);
 
-  // Severe-weather is regional, so the tier is metro-wide. The CSO swim-hold,
-  // by contrast, is per-location: a location's swimming is only CSO-restricted
-  // when there's an active overflow UPSTREAM of it. So the river-wide verdicts
-  // are computed per location below (gage/temp identical; only the CSO gate
-  // varies) to keep the swim chip consistent with the card. The tier (not a
-  // raw high-severity boolean) distinguishes storms from heat — a heat warning
-  // must not read as storm weather.
-  const severeWeatherTier = severeWeatherStatus(advisoriesForRules).tier;
+  // Weather gates + water band are metro-wide; the CSO hold, untested-water
+  // state and exposure class are per-location, so verdicts are computed per
+  // location below (sharing one context builder with the location page and
+  // the metro AI so the three can't drift).
+  const metroCtx = buildMetroVerdictContext({ date, waterTempF: upriverWaterTempF, advisories: advisoriesForRules });
 
   const summarized: LocationSummary[] = locations.map((loc) => {
     const opStatus = statusMap.get(loc.id) ?? null;
@@ -463,29 +461,38 @@ async function getObservedTodayData(
       : null;
     const upstreamCso = upstreamCsoMap.get(loc.id) ?? null;
 
-    const combined = combinedLocationStatus(
-      { gageFt: upriverGageFt, waterTempF: upriverWaterTempF },
-      advisoriesForRules,
-      loc.slug,
-      operationalOverride,
-      upstreamCso,
-      loc.tags,
-    );
+    const locationActivities = activitiesByLocation.get(loc.id) ?? [];
+    const activitySlugs = locationActivities.map((la) => la.activity.slug);
+    const wqReading = wqReadings[loc.slug] ?? null;
 
+    const combined = combinedLocationStatus({
+      metro:         { gageFt: upriverGageFt },
+      advisories:    advisoriesForRules,
+      locationId:    loc.id,
+      locationSlug:  loc.slug,
+      activitySlugs,
+      water:         metroCtx.water,
+      cold:          metroCtx.cold.tier,
+      operationalStatus: operationalOverride,
+      upstreamCso,
+    });
+
+    const context = activityContextFor(metroCtx, {
+      ageBucket,
+      gageFt:            upriverGageFt,
+      locationSlug:      loc.slug,
+      activitySlugs,
+      activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0, // per-location
+      hasCurrentWaterQuality: wqReading !== null && wqReading.daysOld <= WQ_RECENCY_DAYS,
+    });
     const riverwideVerdicts = upriverGageFt !== null
-      ? riverWideActivityStatuses({
-          upriverGageFt,
-          waterTempF: upriverWaterTempF ?? null,
-          rain48hIn: 0, // TODO: source from NWS precip when available
-          activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0, // per-location
-          severeWeather: severeWeatherTier,
-        })
+      ? riverWideActivityStatuses({ ...context, upriverGageFt })
       : [];
 
     const activities = computeLocationActivities({
-      locationActivities: activitiesByLocation.get(loc.id) ?? [],
+      locationActivities,
       ageBucket,
-      metroState: { gageFt: upriverGageFt },
+      context,
       riverwideVerdicts,
     });
 
@@ -495,7 +502,7 @@ async function getObservedTodayData(
       latestWaterTempF: upriverWaterTempF,
       deterministicStatus: { status: combined.status, label: combined.label, reason: combined.reason },
       snapshotAge,
-      waterQuality: computeWaterQualityBadge(wqReadings[loc.slug] ?? null),
+      waterQuality: computeWaterQualityBadge(wqReading),
       upstreamCso,
       activities,
     };
@@ -527,7 +534,7 @@ async function getForecastTodayData(
   const supabase = await createServerClient('anon');
   const now = new Date();
 
-  const [{ data: locations }, { data: advisories }, forecast, statusMap, cso] = await Promise.all([
+  const [{ data: locations }, { data: advisories }, forecast, statusMap, cso, metroState] = await Promise.all([
     supabase
       .from('locations')
       .select('id, slug, name, tags, lng')
@@ -538,12 +545,15 @@ async function getForecastTodayData(
     // for a near-future date too (they rarely resolve within 72 h).
     supabase
       .from('advisories')
-      .select('id, kind, severity, headline, body')
+      .select('id, kind, severity, headline, body, location_ids')
       .or(`effective_to.is.null,effective_to.gte.${now.toISOString()}`)
       .order('severity', { ascending: false }),
     getForecast(),
     getActiveStatusMap(now),
     computeCsoState(date),
+    // Latest observed water temp — carried forward as the forecast-day proxy
+    // for the cold-water gate (AHPS publishes no water temperature).
+    getMetroRiverState(),
   ]);
 
   const forecastConfidence = computeConfidence(date, todayIso);
@@ -564,8 +574,8 @@ async function getForecastTodayData(
   const activeAdvisoryList = (advisories ?? []).map((a) => ({
     id: a.id, kind: a.kind, severity: a.severity, headline: a.headline, body: a.body,
   }));
-  const advisoriesForRules = activeAdvisoryList.map((a) => ({
-    kind: a.kind, severity: a.severity, headline: a.headline,
+  const advisoriesForRules = (advisories ?? []).map((a) => ({
+    kind: a.kind, severity: a.severity, headline: a.headline, location_ids: a.location_ids,
   }));
 
   // Fetch per-location activities + upstream CSO signals in parallel.
@@ -585,11 +595,14 @@ async function getForecastTodayData(
   ]);
   const upstreamCsoMapForecast = new Map<string, UpstreamCsoSignal | null>(_csoMapPopulated);
 
-  // Severe-weather is regional (metro-wide); the CSO swim-hold is per-location
-  // (gated on each location's upstream signal), so river-wide verdicts are
-  // computed per location below. Forecast mode has no water-temp (AHPS doesn't
-  // publish it), so temp-based caution branches default to safe.
-  const severeWeatherTier = severeWeatherStatus(advisoriesForRules).tier;
+  // Same context builder as the observed path. AHPS has no water temperature,
+  // so the latest observed reading stands in (it moves slowly over 1–3 days);
+  // without it the cold-water gate would read "safe" on every forecast day.
+  const metroCtx = buildMetroVerdictContext({
+    date,
+    waterTempF: metroState.upriver.waterTempF,
+    advisories: advisoriesForRules,
+  });
 
   const summarized: LocationSummary[] = locations.map((loc) => {
     const opStatus = statusMap.get(loc.id) ?? null;
@@ -598,33 +611,36 @@ async function getForecastTodayData(
       : null;
     const upstreamCso = upstreamCsoMapForecast.get(loc.id) ?? null;
 
-    const combined = combinedLocationStatus(
-      {
-        gageFt: upriverGageFt,
-        // Water temperature not available in the AHPS forecast — omitted so the
-        // rules engine uses its safe-default (unknown / not a disqualifying factor).
-      },
-      advisoriesForRules,
-      loc.slug,
-      operationalOverride,
-      upstreamCso,
-      loc.tags,
-    );
+    const locationActivities = activitiesByLocation.get(loc.id) ?? [];
+    const activitySlugs = locationActivities.map((la) => la.activity.slug);
 
+    const combined = combinedLocationStatus({
+      metro:         { gageFt: upriverGageFt },
+      advisories:    advisoriesForRules,
+      locationId:    loc.id,
+      locationSlug:  loc.slug,
+      activitySlugs,
+      water:         metroCtx.water,
+      cold:          metroCtx.cold.tier,
+      operationalStatus: operationalOverride,
+      upstreamCso,
+    });
+
+    const context = activityContextFor(metroCtx, {
+      ageBucket,
+      gageFt:            upriverGageFt,
+      locationSlug:      loc.slug,
+      activitySlugs,
+      activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0, // per-location
+    });
     const riverwideVerdicts = upriverGageFt !== null
-      ? riverWideActivityStatuses({
-          upriverGageFt,
-          waterTempF: null,
-          rain48hIn: 0,
-          activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0, // per-location
-          severeWeather: severeWeatherTier,
-        })
+      ? riverWideActivityStatuses({ ...context, upriverGageFt })
       : [];
 
     const activities = computeLocationActivities({
-      locationActivities: activitiesByLocation.get(loc.id) ?? [],
+      locationActivities,
       ageBucket,
-      metroState: { gageFt: upriverGageFt },
+      context,
       riverwideVerdicts,
     });
 

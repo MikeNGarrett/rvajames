@@ -4,8 +4,12 @@ import {
   postRainSwimStatus,
   csoAdvisoryStatus,
   bacterialStatus,
-  waterTempStatus,
   combinedLocationStatus,
+  coldExposureStatus,
+  locationExposureClass,
+  nonRiverwideActivityVerdict,
+  type ColdTier,
+  type OperationalStatusOverride,
   rapidsClass,
   riverWideActivityStatuses,
   riverConditionSummary,
@@ -17,6 +21,11 @@ import {
   nextHoursOutlook,
   type HourlyForecast,
 } from './rules';
+import { resolveWater } from './cold-season';
+import type { UpstreamCsoSignal } from './upstream-cso';
+
+const SUMMER = '2026-07-15';
+const water = (t: number | null, date = SUMMER) => resolveWater(t, date);
 
 // ─── gageHeightStatus ─────────────────────────────────────────────────────────
 
@@ -119,32 +128,6 @@ describe('bacterialStatus', () => {
   });
 });
 
-// ─── waterTempStatus ─────────────────────────────────────────────────────────
-
-describe('waterTempStatus', () => {
-  it('returns danger below 50°F (cold shock risk)', () => {
-    expect(waterTempStatus(32)).toBe('danger');
-    expect(waterTempStatus(45)).toBe('danger');
-    expect(waterTempStatus(49)).toBe('danger');
-  });
-
-  it('returns caution in 50–59°F range', () => {
-    expect(waterTempStatus(50)).toBe('caution');
-    expect(waterTempStatus(55)).toBe('caution');
-    expect(waterTempStatus(59)).toBe('caution');
-  });
-
-  it('returns safe at 60°F and above', () => {
-    expect(waterTempStatus(60)).toBe('safe');
-    expect(waterTempStatus(72)).toBe('safe');
-    expect(waterTempStatus(85)).toBe('safe');
-  });
-
-  it('returns unknown for null', () => {
-    expect(waterTempStatus(null)).toBe('unknown');
-  });
-});
-
 // ─── rapidsClass ──────────────────────────────────────────────────────────────
 
 describe('rapidsClass', () => {
@@ -193,11 +176,14 @@ describe('rapidsClass', () => {
 // ─── riverWideActivityStatuses ────────────────────────────────────────────────
 
 const baseInput = {
-  waterTempF: 74,
+  water: water(74),
+  ageBucket: 'none' as const,
   rain48hIn: 0,
   activeCSOAdvisory: false,
   severeWeather: 'none' as const,
+  cold: 'none' as ColdTier,
 };
+const rwFind = (r: ReturnType<typeof riverWideActivityStatuses>, slug: string) => r.find((v) => v.slug === slug);
 
 describe('riverWideActivityStatuses', () => {
   it('returns exactly 4 entries in canonical order', () => {
@@ -213,9 +199,76 @@ describe('riverWideActivityStatuses', () => {
     const result = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3.5 });
     expect(result.find((r) => r.slug === 'swimming')?.status).toBe('safe');
   });
-  it('swimming: caution when water temp below 60°F', () => {
-    const result = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3.5, waterTempF: 55 });
-    expect(result.find((r) => r.slug === 'swimming')?.status).toBe('caution');
+  // ── Cold water (NCCWS bands × age) ──
+  it('swimming: very cold water (55°F) denies swimming for every age', () => {
+    for (const ageBucket of ['0-2', '6-9', '14+', 'none'] as const) {
+      const r = riverWideActivityStatuses({ ...baseInput, ageBucket, upriverGageFt: 3.5, water: water(55) });
+      expect(rwFind(r, 'swimming')?.status).toBe('deny');
+    }
+  });
+  it('Nov 3 regression: 60.3°F at 6-9 → swim deny + kayak caution; adults-only → swim caution', () => {
+    const nov3 = water(60.3, '2026-11-03');
+    const kids = riverWideActivityStatuses({ ...baseInput, ageBucket: '6-9', upriverGageFt: 3.45, water: nov3 });
+    expect(rwFind(kids, 'swimming')?.status).toBe('deny');
+    expect(rwFind(kids, 'swimming')?.baseReason).toMatch(/too cold for kids to swim/);
+    expect(rwFind(kids, 'kayaking-whitewater')?.status).toBe('caution');
+    expect(rwFind(kids, 'kayaking-whitewater')?.baseReason).toMatch(/dress for immersion/);
+    const adults = riverWideActivityStatuses({ ...baseInput, ageBucket: 'none', upriverGageFt: 3.45, water: nov3 });
+    expect(rwFind(adults, 'swimming')?.status).toBe('caution');
+    expect(rwFind(adults, 'hiking')?.status).toBe('safe');
+  });
+  it('no water reading in January falls back to frigid — no swimming, no rock-hopping', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3.0, water: water(null, '2027-01-12') });
+    expect(rwFind(r, 'swimming')?.status).toBe('deny');
+    expect(rwFind(r, 'rock-hopping')?.status).toBe('deny');
+    expect(rwFind(r, 'swimming')?.baseReason).not.toMatch(/°F/);
+  });
+  it('a gage caution can never shadow a cold-water deny', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 5.0, water: water(55) });
+    expect(rwFind(r, 'swimming')?.status).toBe('deny');
+    expect(rwFind(r, 'swimming')?.baseReason).toMatch(/55°F/);
+  });
+  it('storm warning + frigid water: the storm explains the deny', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3.0, water: water(42), severeWeather: 'warning' });
+    expect(rwFind(r, 'swimming')?.baseReason).toMatch(/severe weather warning/i);
+  });
+  it('CSO + cold water: the sewer overflow explains the deny', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3.0, water: water(55), activeCSOAdvisory: true });
+    expect(rwFind(r, 'swimming')?.baseReason).toMatch(/sewer overflow upstream/i);
+  });
+  it('off-season untested water caps warm-water swimming at caution', () => {
+    const r = riverWideActivityStatuses({
+      ...baseInput, upriverGageFt: 3.0, water: water(75, '2026-09-15'), waterQualityUntested: true,
+    });
+    expect(rwFind(r, 'swimming')?.status).toBe('caution');
+    expect(rwFind(r, 'swimming')?.baseReason).toMatch(/no bacteria testing until memorial day/i);
+  });
+
+  // ── Near-river exposure ──
+  it('frost: rock-hopping denied, hiking caution, swimming unaffected by the frost itself', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3.0, cold: 'frost' });
+    expect(rwFind(r, 'rock-hopping')?.status).toBe('deny');
+    expect(rwFind(r, 'hiking')?.status).toBe('caution');
+    expect(rwFind(r, 'swimming')?.status).toBe('safe');
+  });
+  it('icy: stay away from the river area — hiking denied at river-edge, caution on paved walks', () => {
+    const edge = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3.0, cold: 'icy' });
+    expect(rwFind(edge, 'hiking')?.status).toBe('deny');
+    expect(rwFind(edge, 'hiking')?.baseReason).toMatch(/stay away from the river area/i);
+    const paved = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3.0, cold: 'icy', exposureClass: 'paved' });
+    expect(rwFind(paved, 'hiking')?.status).toBe('caution');
+  });
+  it('severe winter: everything denied with stay-home copy, never storm/lightning copy', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3.0, cold: 'severe' });
+    for (const v of r) {
+      expect(v.status).toBe('deny');
+      expect(v.baseReason).toMatch(/winter warning/i);
+      expect(v.baseReason).not.toMatch(/lightning|severe weather/i);
+    }
+  });
+  it('a winter watch changes no verdict (banner only)', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3.0, cold: 'watch' });
+    expect(r.every((v) => v.status === 'safe')).toBe(true);
   });
   it('swimming: caution at elevated gage (4.1–5.5 ft)', () => {
     const result = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 5.0 });
@@ -309,22 +362,36 @@ describe('riverWideActivityStatuses', () => {
 
 // ─── combinedLocationStatus ───────────────────────────────────────────────────
 
+// Adapter for the pre-context-object call shape the original tests use.
+const legacy = (
+  metro: { gageFt: number | null; precip48hIn?: number | null },
+  advisories: Array<{ kind: string; severity: string; headline: string }>,
+  locationSlug: string,
+  operationalStatus?: OperationalStatusOverride | null,
+  upstreamCso?: UpstreamCsoSignal | null,
+  tags?: string[],
+) => combinedLocationStatus({
+  metro, advisories, locationSlug, operationalStatus, upstreamCso,
+  activitySlugs: tags?.includes('swimming') ? ['swim', 'hike'] : ['hike'],
+  water: water(74),
+});
+
 describe('combinedLocationStatus', () => {
   const noAdvisories: never[] = [];
 
   it('returns safe at normal gage with no advisories', () => {
-    const result = combinedLocationStatus({ gageFt: 3.5 }, noAdvisories, 'belle-isle');
+    const result = legacy({ gageFt: 3.5 }, noAdvisories, 'belle-isle');
     expect(result.status).toBe('safe');
     expect(result.reason).toMatch(/normal range/i);
   });
 
   it('returns caution at elevated gage', () => {
-    const result = combinedLocationStatus({ gageFt: 5.0 }, noAdvisories, 'pony-pasture');
+    const result = legacy({ gageFt: 5.0 }, noAdvisories, 'pony-pasture');
     expect(result.status).toBe('caution');
   });
 
   it('returns danger at high gage', () => {
-    const result = combinedLocationStatus({ gageFt: 9.0 }, noAdvisories, 'texas-beach');
+    const result = legacy({ gageFt: 9.0 }, noAdvisories, 'texas-beach');
     expect(result.status).toBe('danger');
   });
 
@@ -337,7 +404,7 @@ describe('combinedLocationStatus', () => {
     // that 12 ft (above the gage.high_max_ft 8.0 ft threshold) lands on
     // danger via the standard gage reason, not the synthesized location-
     // specific "closes this location" reason that no longer applies.
-    const result = combinedLocationStatus({ gageFt: 12.0 }, noAdvisories, 'browns-island');
+    const result = legacy({ gageFt: 12.0 }, noAdvisories, 'browns-island');
     expect(result.status).toBe('danger');
     expect(result.reason).toMatch(/above 8 ft high threshold/i);
   });
@@ -346,15 +413,15 @@ describe('combinedLocationStatus', () => {
     // Per thresholds.json — user-provided 2026-06-03. Below 14 ft we still
     // expect gage-band logic to apply normally.
     expect(
-      combinedLocationStatus({ gageFt: 14.5 }, noAdvisories, 'pony-pasture').status,
+      legacy({ gageFt: 14.5 }, noAdvisories, 'pony-pasture').status,
     ).toBe('danger');
     expect(
-      combinedLocationStatus({ gageFt: 14.5 }, noAdvisories, 'pony-pasture').reason,
+      legacy({ gageFt: 14.5 }, noAdvisories, 'pony-pasture').reason,
     ).toMatch(/14 ft closes this location/i);
     // Just below the threshold: should NOT trigger the flood_close branch.
     // 13 ft is above the global high_max_ft 8 ft so still danger, but with
     // the global gage reason rather than the location-specific closure reason.
-    const justBelow = combinedLocationStatus({ gageFt: 13.5 }, noAdvisories, 'pony-pasture');
+    const justBelow = legacy({ gageFt: 13.5 }, noAdvisories, 'pony-pasture');
     expect(justBelow.reason).not.toMatch(/closes this location/i);
   });
 
@@ -363,14 +430,14 @@ describe('combinedLocationStatus', () => {
     // the Westham FIM model coverage; 16 ft is the practical Canal Walk
     // access cutoff from local knowledge.
     expect(
-      combinedLocationStatus({ gageFt: 16.5 }, noAdvisories, 'shiplock-trail').status,
+      legacy({ gageFt: 16.5 }, noAdvisories, 'shiplock-trail').status,
     ).toBe('danger');
     expect(
-      combinedLocationStatus({ gageFt: 16.5 }, noAdvisories, 'shiplock-trail').reason,
+      legacy({ gageFt: 16.5 }, noAdvisories, 'shiplock-trail').reason,
     ).toMatch(/16 ft closes this location/i);
     // 15.5 ft is above the gage.very_high_max_ft 10.0 so global danger,
     // but should not synthesize the location-specific closure reason yet.
-    const justBelow = combinedLocationStatus({ gageFt: 15.5 }, noAdvisories, 'shiplock-trail');
+    const justBelow = legacy({ gageFt: 15.5 }, noAdvisories, 'shiplock-trail');
     expect(justBelow.reason).not.toMatch(/closes this location/i);
   });
 
@@ -382,35 +449,35 @@ describe('combinedLocationStatus', () => {
     // becomes inactionable. This is the safety lever for an informal
     // site with no lifeguards.
     expect(
-      combinedLocationStatus({ gageFt: 5.5 }, noAdvisories, 'tredegar-rope-swing').status,
+      legacy({ gageFt: 5.5 }, noAdvisories, 'tredegar-rope-swing').status,
     ).toBe('danger');
     expect(
-      combinedLocationStatus({ gageFt: 5.5 }, noAdvisories, 'tredegar-rope-swing').reason,
+      legacy({ gageFt: 5.5 }, noAdvisories, 'tredegar-rope-swing').reason,
     ).toMatch(/5 ft closes this location/i);
     // Just below: should still be caution (gauge above elevated threshold
     // 5.5 ft? — 4.5 ft is below elevated; 4.0 is normal-max). At 4.5 it
     // crosses the global elevated band to caution, but should NOT trigger
     // the close-this-location reason.
-    const justBelow = combinedLocationStatus({ gageFt: 4.5 }, noAdvisories, 'tredegar-rope-swing');
+    const justBelow = legacy({ gageFt: 4.5 }, noAdvisories, 'tredegar-rope-swing');
     expect(justBelow.reason).not.toMatch(/closes this location/i);
   });
 
   it('closes Dock Street Park above 12 ft Westham (outside-floodwall conservative flag)', () => {
     expect(
-      combinedLocationStatus({ gageFt: 12.5 }, noAdvisories, 'dock-street-park').reason,
+      legacy({ gageFt: 12.5 }, noAdvisories, 'dock-street-park').reason,
     ).toMatch(/12 ft closes this location/i);
   });
 
   it('closes Chapel Island above 12 ft Westham (outside-floodwall conservative flag)', () => {
     expect(
-      combinedLocationStatus({ gageFt: 12.5 }, noAdvisories, 'chapel-island').reason,
+      legacy({ gageFt: 12.5 }, noAdvisories, 'chapel-island').reason,
     ).toMatch(/12 ft closes this location/i);
   });
 
   it('a metro CSO advisory alone does NOT flag a location — only an upstream overflow does', () => {
     // CSO is per-location now (it flows downstream); the metro-wide CsoBanner
     // carries the blanket warning. With no upstream overflow, gage governs.
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 2.5 },
       [{ kind: 'cso_overflow', severity: 'high', headline: 'CSO active' }],
       'belle-isle',
@@ -421,20 +488,44 @@ describe('combinedLocationStatus', () => {
     expect(result.status).toBe('safe');
   });
 
-  it('escalates to danger on high-severity advisory', () => {
-    const result = combinedLocationStatus(
+  it('flood warning → danger; flood watch → caution (tier-driven, matches the chips)', () => {
+    expect(legacy(
+      { gageFt: 3.0 },
+      [{ kind: 'flood_warning', severity: 'high', headline: 'Flash Flood Warning' }],
+      'pony-pasture',
+    ).status).toBe('danger');
+    const watch = legacy(
       { gageFt: 3.0 },
       [{ kind: 'flood_watch', severity: 'high', headline: 'Flood watch in effect' }],
       'pony-pasture',
     );
-    expect(result.status).toBe('danger');
+    expect(watch.status).toBe('caution');
+    expect(watch.reason).toBe('Flood watch in effect');
+  });
+
+  it('a Severe Thunderstorm WATCH is caution, not red (chips say caution too)', () => {
+    expect(legacy(
+      { gageFt: 3.0 },
+      [{ kind: 'general', severity: 'high', headline: 'Severe Thunderstorm Watch issued' }],
+      'belle-isle',
+    ).status).toBe('caution');
+  });
+
+  it('a Freeze Warning never makes a card danger or storm-labelled', () => {
+    const r = legacy(
+      { gageFt: 3.0 },
+      [{ kind: 'general', severity: 'high', headline: 'Freeze Warning issued Oct 28 at 2:10PM EDT' }],
+      'belle-isle',
+    );
+    expect(r.status).toBe('safe');
+    expect(r.label).not.toMatch(/severe/i);
   });
 
   it('a heat alert does NOT turn location cards red (heat is not a river hazard)', () => {
     // Live incident 2026-07-02: an Extreme Heat Warning (general/high) painted
     // every card danger with storm framing. Heat surfaces via the metro banner
     // + hiking caution instead.
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 3.0 },
       [{ kind: 'general', severity: 'high', headline: 'Extreme Heat Warning issued July 2 until July 3 8:00PM EDT' }],
       'pony-pasture',
@@ -443,7 +534,7 @@ describe('combinedLocationStatus', () => {
   });
 
   it('returns caution after significant rainfall', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 3.0, precip48hIn: 0.8 },
       noAdvisories,
       'texas-beach',
@@ -454,7 +545,7 @@ describe('combinedLocationStatus', () => {
   // ── Operational status overrides (sub-goal 43) ─────────────────────────────
 
   it('closed kind → status=closed, overrides good weather', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 3.5 },
       noAdvisories,
       'belle-isle',
@@ -466,7 +557,7 @@ describe('combinedLocationStatus', () => {
   });
 
   it('closed_indefinite kind → status=closed, includes affects scope', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 3.5 },
       noAdvisories,
       'texas-beach',
@@ -478,7 +569,7 @@ describe('combinedLocationStatus', () => {
   });
 
   it('closed kind → overrides danger weather status', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 9.5 },   // above flood_close threshold for most locations
       noAdvisories,
       'belle-isle',
@@ -488,7 +579,7 @@ describe('combinedLocationStatus', () => {
   });
 
   it('restricted kind → caution or worse, reason includes restriction note', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 3.5 },   // normal conditions
       noAdvisories,
       'pony-pasture',
@@ -500,7 +591,7 @@ describe('combinedLocationStatus', () => {
   });
 
   it('restricted kind with danger weather → still danger', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 9.5 },
       noAdvisories,
       'pony-pasture',
@@ -510,7 +601,7 @@ describe('combinedLocationStatus', () => {
   });
 
   it('open kind → no override, passes through weather status', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 3.5 },
       noAdvisories,
       'belle-isle',
@@ -520,7 +611,7 @@ describe('combinedLocationStatus', () => {
   });
 
   it('expired/null operationalStatus → no override', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 3.5 },
       noAdvisories,
       'belle-isle',
@@ -540,7 +631,7 @@ describe('combinedLocationStatus', () => {
   };
 
   it('swimming location + upstreamCso.count > 0 → danger (no swimming)', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 3.5 },
       noAdvisories,
       'pony-pasture',
@@ -553,7 +644,7 @@ describe('combinedLocationStatus', () => {
   });
 
   it('swimming location + upstreamCso null → no override (safe)', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 3.5 },
       noAdvisories,
       'pony-pasture',
@@ -565,7 +656,7 @@ describe('combinedLocationStatus', () => {
   });
 
   it('non-swimming location (trail) + upstreamCso.count > 0 → caution (avoid water contact)', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 3.5 },
       noAdvisories,
       'northbank-trail',
@@ -578,7 +669,7 @@ describe('combinedLocationStatus', () => {
   });
 
   it('closed location + upstreamCso.count > 0 → still closed (closures win)', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 3.5 },
       noAdvisories,
       'pony-pasture',
@@ -590,7 +681,7 @@ describe('combinedLocationStatus', () => {
   });
 
   it('swimming location with danger gage + upstreamCso.count > 0 → still danger (CSO cannot downgrade)', () => {
-    const result = combinedLocationStatus(
+    const result = legacy(
       { gageFt: 9.5 },
       noAdvisories,
       'pony-pasture',
@@ -1222,5 +1313,182 @@ describe('nextHoursOutlook', () => {
     expect(nextHoursOutlook(hours).series).toHaveLength(4);
     expect(nextHoursOutlook(hours, 2).series).toHaveLength(2);
     expect(nextHoursOutlook(hours, 6).series).toHaveLength(6);
+  });
+});
+
+// ─── Cold season: location cards (context object) ────────────────────────────
+
+describe('combinedLocationStatus — cold season, scoping, coherence', () => {
+  const base = {
+    metro: { gageFt: 3.0 },
+    advisories: [] as Array<{ kind: string; severity: string; headline: string; location_ids?: string[] }>,
+    locationId: 'loc-belle',
+    locationSlug: 'belle-isle',
+    activitySlugs: ['swim', 'wade', 'rock-hop', 'hike'],
+    water: water(74),
+  };
+
+  it('cold water at a swim spot caps the card at caution with a cold-water reason', () => {
+    for (const t of [65, 55, 42]) {
+      const r = combinedLocationStatus({ ...base, water: water(t, '2026-11-03') });
+      expect(r.status).toBe('caution');
+      expect(r.label).toBe('Cold water');
+      expect(r.reason).toMatch(new RegExp(`${t}°F`));
+    }
+  });
+
+  it('a trail-only location at 42°F stays safe (no more red "no swimming" on paved walks)', () => {
+    const r = combinedLocationStatus({
+      ...base, locationSlug: 'canal-walk', activitySlugs: ['hike', 'bird-watching'], water: water(42, '2027-01-10'),
+    });
+    expect(r.status).toBe('safe');
+  });
+
+  it('frost → river-edge caution; icy → river-edge danger, paved caution; severe → danger everywhere', () => {
+    expect(combinedLocationStatus({ ...base, cold: 'frost' })).toMatchObject({ status: 'caution', label: 'Frost' });
+    expect(combinedLocationStatus({ ...base, cold: 'icy' })).toMatchObject({ status: 'danger', label: 'Icy conditions' });
+    const paved = { ...base, locationSlug: 'canal-walk', activitySlugs: ['hike'] };
+    expect(combinedLocationStatus({ ...paved, cold: 'icy' }).status).toBe('caution');
+    expect(combinedLocationStatus({ ...paved, cold: 'severe' })).toMatchObject({ status: 'danger', label: 'Winter warning' });
+  });
+
+  it('a water-quality advisory only affects its own locations', () => {
+    const wq = { kind: 'water_quality', severity: 'high', headline: 'E. coli above limit at J23', location_ids: ['loc-pony'] };
+    expect(combinedLocationStatus({ ...base, advisories: [wq] }).status).toBe('safe');
+    const here = combinedLocationStatus({ ...base, advisories: [{ ...wq, location_ids: ['loc-belle'] }] });
+    expect(here.status).toBe('danger');
+    expect(here.label).toBe('Water quality');
+  });
+
+  it('CSO uses real activities: Pump House (hike only) gets caution, not "no swimming"', () => {
+    const cso = { count: 1, mostRecentAt: '2026-11-02T10:00:00Z', outfalls: [] };
+    const pump = combinedLocationStatus({
+      ...base, locationSlug: 'pump-house', activitySlugs: ['hike'], upstreamCso: cso,
+    });
+    expect(pump.status).toBe('caution');
+    expect(pump.reason).toMatch(/avoid water contact/);
+    const ropeSwing = combinedLocationStatus({
+      ...base, locationSlug: 'tredegar-rope-swing', activitySlugs: ['swim'], upstreamCso: cso,
+    });
+    expect(ropeSwing.status).toBe('danger');
+  });
+
+  it('coherence: a non-safe card never explains itself with the normal-range baseline', () => {
+    const grid: Array<Partial<typeof base> & { cold?: ColdTier }> = [];
+    for (const gageFt of [3.0, 5.0, 9.0]) {
+      for (const t of [74, 65, 55, 42]) {
+        for (const cold of ['none', 'frost', 'icy'] as ColdTier[]) {
+          for (const activitySlugs of [['swim', 'hike'], ['hike']]) {
+            grid.push({ metro: { gageFt }, water: water(t, '2026-11-03'), cold, activitySlugs });
+          }
+        }
+      }
+    }
+    for (const g of grid) {
+      const r = combinedLocationStatus({ ...base, ...g });
+      if (r.status === 'safe') expect(r.reason).toMatch(/normal range/);
+      else expect(r.reason).not.toMatch(/normal range/);
+    }
+  });
+});
+
+describe('locationExposureClass', () => {
+  it('paved list, then river-edge by activities, else trail', () => {
+    expect(locationExposureClass('canal-walk', ['hike'])).toBe('paved');
+    expect(locationExposureClass('belle-isle', ['hike', 'rock-hop'])).toBe('river-edge');
+    expect(locationExposureClass('buttermilk-trail', ['hike'])).toBe('trail');
+  });
+});
+
+// ─── Cold season: non-riverwide activities (no more always-"safe" stubs) ─────
+
+describe('nonRiverwideActivityVerdict — shared context', () => {
+  const ctx = { ...baseInput, gageFt: 3.0 };
+
+  it('wade follows the cold matrix: 65°F fine for 6-9, caution under 6; 42°F denied for all', () => {
+    expect(nonRiverwideActivityVerdict('wade', { ...ctx, ageBucket: '6-9', water: water(65) }).status).toBe('safe');
+    expect(nonRiverwideActivityVerdict('wade', { ...ctx, ageBucket: '3-5', water: water(65) }).status).toBe('caution');
+    expect(nonRiverwideActivityVerdict('wade', { ...ctx, water: water(42) }).status).toBe('deny');
+  });
+  it('tubing is denied in any cold band', () => {
+    expect(nonRiverwideActivityVerdict('tubing', { ...ctx, water: water(66) }).status).toBe('deny');
+  });
+  it('sewer overflow upstream denies wading too', () => {
+    const v = nonRiverwideActivityVerdict('wade', { ...ctx, activeCSOAdvisory: true });
+    expect(v.status).toBe('deny');
+    expect(v.baseReason).toMatch(/no water contact/);
+  });
+  it('a storm warning denies even bird-watching (chips can never contradict the banner)', () => {
+    expect(nonRiverwideActivityVerdict('bird-watching', { ...ctx, severeWeather: 'warning' }).status).toBe('deny');
+  });
+  it('wade at high gage is denied with the swim thresholds', () => {
+    expect(nonRiverwideActivityVerdict('wade', { ...ctx, gageFt: 6.0 }).status).toBe('deny');
+  });
+});
+
+// ─── Cold season: weather gates ───────────────────────────────────────────────
+
+describe('severeWeatherStatus — winter alerts are not storms', () => {
+  const g = (headline: string, severity = 'high') => ({ kind: 'general', severity, headline });
+  it.each([
+    'Freeze Warning issued Oct 28',
+    'Winter Storm Warning issued Jan 5',
+    'Extreme Cold Warning issued Jan 20',
+    'Ice Storm Warning issued Feb 1',
+  ])('%s never reaches the storm gate', (h) => {
+    expect(severeWeatherStatus([g(h)]).tier).toBe('none');
+  });
+  it('a Moderate Heat Advisory reaches the heat tier', () => {
+    expect(severeWeatherStatus([g('Heat Advisory issued July 14', 'moderate')]).tier).toBe('heat');
+  });
+});
+
+describe('coldExposureStatus', () => {
+  const g = (headline: string, severity = 'high') => ({ kind: 'general', severity, headline });
+  it('winter storm warning → severe/winter, stay-home copy, no lightning', () => {
+    const r = coldExposureStatus([g('Winter Storm Warning issued Jan 5')]);
+    expect(r).toMatchObject({ tier: 'severe', kind: 'winter' });
+    expect(r.message).toMatch(/stay home/i);
+    expect(r.message).not.toMatch(/lightning|thunder|flash flood/i);
+  });
+  it('extreme cold warning → severe/cold', () => {
+    expect(coldExposureStatus([g('Extreme Cold Warning issued Jan 20')])).toMatchObject({ tier: 'severe', kind: 'cold' });
+  });
+  it('winter weather / cold weather advisory → icy (stay away)', () => {
+    expect(coldExposureStatus([g('Winter Weather Advisory issued Jan 5', 'moderate')]).tier).toBe('icy');
+    expect(coldExposureStatus([g('Cold Weather Advisory issued Jan 20', 'moderate')]).tier).toBe('icy');
+  });
+  it('freeze warning / frost advisory → frost', () => {
+    expect(coldExposureStatus([g('Freeze Warning issued Oct 28')]).tier).toBe('frost');
+    expect(coldExposureStatus([g('Frost Advisory issued Oct 20', 'low')]).tier).toBe('frost');
+  });
+  it('watches are banner-only', () => {
+    expect(coldExposureStatus([g('Winter Storm Watch issued Jan 4')]).tier).toBe('watch');
+  });
+  it('severe outranks icy outranks frost', () => {
+    const r = coldExposureStatus([g('Frost Advisory', 'low'), g('Winter Weather Advisory', 'moderate'), g('Winter Storm Warning')]);
+    expect(r.tier).toBe('severe');
+    expect(r.headlines[0]).toBe('Winter Storm Warning');
+  });
+  it('no winter alerts → none', () => {
+    expect(coldExposureStatus([g('Severe Thunderstorm Warning')]).tier).toBe('none');
+  });
+});
+
+describe('riverConditionSummary — season-correct child copy', () => {
+  it('cold water: no wading suggestions for kids', () => {
+    const r = riverConditionSummary({
+      currentGageFt: 2.0, dischargeNormal: null, currentDischargeCfs: null,
+      rapidsClass: 'I-II', activeAdvisorySeverity: null, ageBucket: '6-9', waterBand: 'cold',
+    });
+    expect(r.translation).not.toMatch(/great for wading/);
+    expect(r.translation).toMatch(/too cold/);
+  });
+  it('warm water keeps the original child copy', () => {
+    const r = riverConditionSummary({
+      currentGageFt: 2.0, dischargeNormal: null, currentDischargeCfs: null,
+      rapidsClass: 'I-II', activeAdvisorySeverity: null, ageBucket: '6-9', waterBand: 'warm',
+    });
+    expect(r.translation).toMatch(/great for wading/);
   });
 });

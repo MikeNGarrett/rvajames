@@ -164,14 +164,18 @@ function reasonFor(
   status: ActivityStatus,
   ageClass: AgeClass,
   phrase: string,
+  isReading: boolean,
 ): string | null {
   const kids = ageClass === 'young' || ageClass === 'child' || ageClass === 'preteen';
+  // A season-fallback phrase already names the band ("Water is very cold this
+  // time of year"), so only a measured reading gets the label repeated.
+  const labelPrefix = isReading ? `${bandLabel(band)}; ` : '';
   switch (activity) {
     case 'swim':
     case 'snorkeling':
       if (status === 'caution') return `${phrase} — cold-shock risk; short dips only, never alone`;
       if (band === 'cool' && kids) return `${phrase} — too cold for kids to swim (cold-shock risk)`;
-      return `${phrase} — ${bandLabel(band)}; cold shock can overwhelm strong swimmers`;
+      return `${phrase} — ${labelPrefix}cold shock can overwhelm strong swimmers`;
     case 'tubing':
       return `${phrase} — too cold for tubing (long immersion)`;
     case 'wade':
@@ -220,9 +224,25 @@ export function coldWaterVerdict(
   if (!activity || water.band === null || water.band === 'warm') return null;
   const ageClass = ageClassFor(ageBucket);
   const status = COLD_SEASON.matrix[activity][water.band][ageClass];
-  const reason = reasonFor(activity, water.band, status, ageClass, waterPhrase(water));
+  const reason = reasonFor(
+    activity, water.band, status, ageClass, waterPhrase(water), water.source === 'reading',
+  );
   if (reason === null) return null;
   return { status, reason };
+}
+
+/**
+ * Location-card reason for cold water. Cards are age-independent (age lives
+ * in the activity chips), so this only says the water is too cold — the
+ * chips say for whom.
+ */
+export function coldWaterCardReason(water: ResolvedWater): string | null {
+  if (water.band === null || water.band === 'warm') return null;
+  const phrase = waterPhrase(water);
+  if (water.band === 'cool') return `${phrase} — cold-shock risk; swimming limited by age`;
+  return water.source === 'reading'
+    ? `${phrase} — ${bandLabel(water.band)}; stay out of the water`
+    : `${phrase} — stay out of the water`;
 }
 
 // ── Cold air ──────────────────────────────────────────────────────────────────

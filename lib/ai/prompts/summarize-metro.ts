@@ -1,7 +1,14 @@
 import { z } from 'zod';
 import type { AgeBucket } from '@/lib/url-state';
 import type { MetroRiverState } from '@/lib/queries/river-segment';
-import { rapidsClass, riverWideActivityStatuses, type SevereWeatherTier } from '@/lib/safety/rules';
+import {
+  rapidsClass,
+  riverWideActivityStatuses,
+  type ColdTier,
+  type RiverwideActivityStatus,
+  type SevereWeatherTier,
+} from '@/lib/safety/rules';
+import { resolveWater } from '@/lib/safety/cold-season';
 
 // ─── Activity grid schema ─────────────────────────────────────────────────────
 
@@ -107,6 +114,10 @@ export interface MetroSummaryInput {
    * heat is an exertion/hydration hazard, not a reason to avoid the river.
    */
   severeWeather?:          { tier: SevereWeatherTier; message: string };
+  /** Winter/cold/frost gate from coldExposureStatus(). */
+  cold?:                   { tier: ColdTier; message: string };
+  /** Off-season with no current bacteria sample — water contact can't be called safe. */
+  waterQualityUntested?:   boolean;
   airTempF:                number | null;
   /** 'observed' for today (live gauge data); 'forecast' for days +1..+3. */
   mode:                    'observed' | 'forecast';
@@ -135,22 +146,34 @@ export interface MetroSummaryInput {
   };
 }
 
+/**
+ * The deterministic river-wide verdicts for this metro summary. Used both to
+ * build the user message (the AI copies statuses verbatim) and at serve time
+ * to override whatever statuses a cached/stale row carries — so the AI can
+ * never contradict the rules engine on a status.
+ */
+export function metroActivityBaseline(input: MetroSummaryInput): RiverwideActivityStatus[] {
+  const upriver = input.metroState.upriver;
+  return riverWideActivityStatuses({
+    upriverGageFt:     upriver.gageFt ?? 3.0,   // fallback to normal if unknown
+    water:             resolveWater(upriver.waterTempF ?? null, input.date),
+    ageBucket:         input.ageBucket,
+    rain48hIn:         input.rain48hIn ?? 0,
+    activeCSOAdvisory: input.activeCSOAdvisory ?? false,
+    waterQualityUntested: input.waterQualityUntested ?? false,
+    severeWeather:     input.severeWeather?.tier ?? 'none',
+    cold:              input.cold?.tier ?? 'none',
+  });
+}
+
 export function buildMetroUserMessage(input: MetroSummaryInput): string {
   const { upriver, downriver } = input.metroState;
 
-  // Compute deterministic baselines from rules engine
   const upriverGageFt   = upriver.gageFt ?? 3.0;   // fallback to normal if unknown
   const rain48hIn       = input.rain48hIn ?? 0;
-  const activeCSOAdvisory      = input.activeCSOAdvisory ?? false;
 
   const classResult    = rapidsClass(upriverGageFt);
-  const activityBaseline = riverWideActivityStatuses({
-    upriverGageFt,
-    waterTempF:             upriver.waterTempF ?? null,
-    rain48hIn,
-    activeCSOAdvisory,
-    severeWeather:          input.severeWeather?.tier ?? 'none',
-  });
+  const activityBaseline = metroActivityBaseline(input);
 
   const isForecast = input.mode === 'forecast';
   const modeLabel = isForecast
@@ -207,7 +230,7 @@ export function buildMetroUserMessage(input: MetroSummaryInput): string {
     '--- Weather ---',
     `Air temperature: ${input.airTempF !== null ? `${input.airTempF}°F` : 'unavailable'}`,
     `Rain last 48h: ${rain48hIn > 0 ? `${rain48hIn.toFixed(2)}"` : 'none reported'}`,
-    `Active CSO overflow advisory: ${activeCSOAdvisory ? 'YES' : 'no'}`,
+    `Active CSO overflow advisory: ${input.activeCSOAdvisory ? 'YES' : 'no'}`,
     '',
     '--- Active advisories ---',
     input.activeAdvisoryHeadlines.length

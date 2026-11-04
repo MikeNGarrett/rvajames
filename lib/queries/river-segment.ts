@@ -1,4 +1,6 @@
 import { createServerClient } from '@/lib/supabase/server';
+import { resolveWater } from '@/lib/safety/cold-season';
+import { formatRichmondDate } from '@/lib/utils/date-tz';
 import { getWesthamDischargeNormalRange, type NormalRange } from '@/lib/queries/normal-range';
 import { getForecast, type NoaaAhpsPayload } from '@/lib/queries/forecast';
 import {
@@ -160,6 +162,8 @@ export async function getMetroRiverState(
     rapidsClass:            classValue,
     activeAdvisorySeverity: null, // advisories fetched separately in page.tsx
     ageBucket,
+    // Child copy suggests wading — swap to season-correct copy in cold water.
+    waterBand: resolveWater(upriver.waterTempF, formatRichmondDate(new Date())).band,
   });
 
   // Note: avgGageFt and deltaGageFt have been intentionally removed.
