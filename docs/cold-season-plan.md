@@ -331,7 +331,7 @@ AI). Decisions made while building:
 ## Separate fixes (not in this plan)
 
 - **DST bug, live now.** `richmondUtcOffset` (`lib/utils/date-tz.ts`, duplicated in `cso-emnet.ts`) treats DST as running Mar 14–Nov 7. 2026 DST ended Nov 1, so Nov 2–7 are off by an hour for advisory date filters and upstream-CSO windows. This is a small fix, recommended first and separately.
-- NWS Update/Cancel messages leave stale advisory rows until `expires`.
+- ~~NWS Update/Cancel messages leave stale advisory rows until `expires`.~~ **Fixed**: the hourly NWS ingest now closes (`effective_to = now`) open `source='nws'` rows that are absent from the active feed (only when every alert-point fetch succeeded) or named in an active Update/Cancel's `references`; Cancel messages are never stored. Pure logic in `lib/ingest/nws-reconcile.ts`.
 - wade, tubing, and fishing still lack gage and CSO gates (only the cold gate after this plan).
 - ~~`rain48hIn` is hardcoded to 0 (backlog #51).~~ **Done** (see "Measured rain → post-rain hold (#51)" below). Matters more off-season, when rain is the main bacteria signal left.
 - JRA ingest pulls the full 2,000-record history daily year-round and reports every row as written; could short-circuit Dec–Apr.

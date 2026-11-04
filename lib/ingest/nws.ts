@@ -3,6 +3,7 @@ import { createServerClient } from '@/lib/supabase/server';
 import type { Json } from '@/lib/supabase/types';
 import type { RunResult } from './run';
 import { USER_AGENT } from './user-agent';
+import { reconcileNwsAdvisories } from './nws-reconcile';
 import {
   OpenMeteoDailySchema,
   summarizeWeatherDays,
@@ -208,6 +209,11 @@ const AlertPropertiesSchema = z.object({
   onset: z.string().nullable().optional(),
   expires: z.string().nullable(),
   areaDesc: z.string(),
+  // CAP message type: Alert | Update | Cancel. An Update/Cancel names the
+  // alert(s) it supersedes in `references[].identifier` (same URN form as `id`).
+  // Both optional so a schema hiccup never costs us the whole alert feed.
+  messageType: z.string().optional(),
+  references: z.array(z.object({ identifier: z.string().optional() })).optional(),
 });
 
 const AlertSchema = z.object({
@@ -302,6 +308,10 @@ export async function runNwsIngestion(): Promise<RunResult> {
   // skipped, and the unique-alert count is logged so a broken alert path is
   // visible in the cron logs rather than masquerading as a healthy run.
   const seenAlertIds = new Set<string>();
+  // Ids superseded by an Update/Cancel in the feed (see nws-reconcile.ts).
+  const referencedIds = new Set<string>();
+  // Stays true only if EVERY point fetched + parsed; gates absence-based closing.
+  let allPointsOk = true;
   let alertsWritten = 0;
   for (const [lat, lon] of NWS_ALERT_POINTS) {
     let alertsResp: Response;
@@ -312,15 +322,26 @@ export async function runNwsIngestion(): Promise<RunResult> {
       });
     } catch (err) {
       console.warn(`[nws] alerts fetch threw for ${lat},${lon}: ${String(err)}`);
+      allPointsOk = false;
       continue;
     }
     if (!alertsResp.ok) {
       console.warn(`[nws] alerts fetch returned ${alertsResp.status} for ${lat},${lon}`);
+      allPointsOk = false;
       continue;
     }
-    const parsed = AlertsResponseSchema.safeParse(await alertsResp.json());
+    let alertsJson: unknown;
+    try {
+      alertsJson = await alertsResp.json();
+    } catch (err) {
+      console.warn(`[nws] alerts body unreadable for ${lat},${lon}: ${String(err)}`);
+      allPointsOk = false;
+      continue;
+    }
+    const parsed = AlertsResponseSchema.safeParse(alertsJson);
     if (!parsed.success) {
       console.warn(`[nws] alerts response failed schema parse for ${lat},${lon}`);
+      allPointsOk = false;
       continue;
     }
 
@@ -328,6 +349,15 @@ export async function runNwsIngestion(): Promise<RunResult> {
       const p = alert.properties;
       if (seenAlertIds.has(p.id)) continue; // dedup the same alert across points
       seenAlertIds.add(p.id);
+
+      // Whatever this message supersedes must close (self-references ignored).
+      for (const ref of p.references ?? []) {
+        if (ref.identifier && ref.identifier !== p.id) referencedIds.add(ref.identifier);
+      }
+      // A Cancel is a notice that an alert ended, not a hazard: never store it
+      // (its `event` still reads "Winter Storm Warning" and would classify as
+      // an active warning). Its references are closed in the reconcile below.
+      if (p.messageType === 'Cancel') continue;
 
       const row = {
         source:         'nws',
@@ -372,6 +402,42 @@ export async function runNwsIngestion(): Promise<RunResult> {
   console.info(
     `[nws] active alerts: ${seenAlertIds.size} unique across ${NWS_ALERT_POINTS.length} points, ${alertsWritten} upserted`,
   );
+
+  // --- Close stale rows: cancelled / superseded / dropped from the feed ---
+  // Same run, after the upserts. Absence only counts when every point fetch
+  // succeeded (allPointsOk); a failed fetch must never wipe live alerts.
+  const nowIso = new Date().toISOString();
+  const { data: openRows, error: openErr } = await supabase
+    .from('advisories')
+    .select('id, source_id')
+    .eq('source', 'nws')
+    .not('source_id', 'is', null)
+    .or(`effective_to.is.null,effective_to.gt.${nowIso}`);
+  if (openErr) {
+    console.warn(`[nws] could not load open advisories for reconcile: ${openErr.message}`);
+  } else {
+    const toClose = reconcileNwsAdvisories({
+      activeIds: seenAlertIds,
+      referencedIds,
+      openRows: openRows ?? [],
+      allFetchesSucceeded: allPointsOk,
+    });
+    if (toClose.length > 0) {
+      const { error: closeErr } = await supabase
+        .from('advisories')
+        .update({ effective_to: nowIso })
+        .in('id', toClose);
+      if (closeErr) {
+        console.warn(`[nws] failed to close ${toClose.length} stale advisories: ${closeErr.message}`);
+      } else {
+        rowsWritten += toClose.length;
+      }
+    }
+    console.info(
+      `[nws] reconcile: ${openRows?.length ?? 0} open, ${toClose.length} closed` +
+        (allPointsOk ? '' : ' (partial fetch: absence ignored, references only)'),
+    );
+  }
 
   return { ok: true, rowsWritten };
 }
