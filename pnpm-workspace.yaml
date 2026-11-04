@@ -3,6 +3,7 @@ allowBuilds:
   sharp: false
   workerd: true
   webpack: true
+  unrs-resolver: false
 
 # Force-patch transitive postcss. Next.js 15.5.x pins postcss to 8.4.31,
 # which is below the GHSA-qx2v-qp2m-jg93 patch threshold (8.5.10). PostCSS
