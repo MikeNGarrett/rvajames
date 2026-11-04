@@ -19,6 +19,7 @@ import {
   analysisCoverageComplete,
   advisoryEffectiveTo,
   resolveCurrentOverflow,
+  normalizeEmnetTimestamp,
 } from './cso-emnet';
 
 // ── isJamesMainstem ────────────────────────────────────────────────────────────
@@ -439,5 +440,60 @@ describe('resolveCurrentOverflow', () => {
   it('false and null pass through unchanged', () => {
     expect(resolveCurrentOverflow(false, recent, 72)).toBe(false);
     expect(resolveCurrentOverflow(null, recent, 72)).toBeNull();
+  });
+});
+
+// ── normalizeEmnetTimestamp ───────────────────────────────────────────────────
+//
+// EmNet reports naive Richmond wall-clock times. The appended offset must be
+// the one actually in effect at that wall-clock time (exact US DST rule), not
+// the old "Mar 14 – Nov 7" approximation.
+
+describe('normalizeEmnetTimestamp', () => {
+  it('summer and winter timestamps get EDT and EST', () => {
+    expect(normalizeEmnetTimestamp('2026-05-27T18:40:00')).toBe('2026-05-27T18:40:00-04:00');
+    expect(normalizeEmnetTimestamp('2026-12-15T08:00:00')).toBe('2026-12-15T08:00:00-05:00');
+  });
+
+  it.each(['2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06', '2026-11-07'])(
+    '%s (after the 2026 fall back, before the old Nov 7 cutoff) is −05:00',
+    (date) => {
+      expect(normalizeEmnetTimestamp(`${date}T09:15:00`)).toBe(`${date}T09:15:00-05:00`);
+    },
+  );
+
+  it.each(['2026-03-08', '2026-03-09', '2026-03-10', '2026-03-11', '2026-03-12', '2026-03-13'])(
+    '%s (after the 2026 spring forward, before the old Mar 14 cutoff) is −04:00',
+    (date) => {
+      expect(normalizeEmnetTimestamp(`${date}T09:15:00`)).toBe(`${date}T09:15:00-04:00`);
+    },
+  );
+
+  it('fall-back day 2026-11-01: repeated 1:xx hour resolves to the earlier (EDT) instant', () => {
+    expect(normalizeEmnetTimestamp('2026-11-01T00:45:00')).toBe('2026-11-01T00:45:00-04:00');
+    expect(normalizeEmnetTimestamp('2026-11-01T01:30:00')).toBe('2026-11-01T01:30:00-04:00');
+    expect(normalizeEmnetTimestamp('2026-11-01T02:00:00')).toBe('2026-11-01T02:00:00-05:00');
+  });
+
+  it('spring-forward day 2026-03-08: skipped 2:xx hour resolves as EST (lands at 3:xx EDT)', () => {
+    expect(normalizeEmnetTimestamp('2026-03-08T01:59:00')).toBe('2026-03-08T01:59:00-05:00');
+    expect(normalizeEmnetTimestamp('2026-03-08T02:30:00')).toBe('2026-03-08T02:30:00-05:00');
+    expect(normalizeEmnetTimestamp('2026-03-08T03:00:00')).toBe('2026-03-08T03:00:00-04:00');
+  });
+
+  it('parses to the correct UTC instant across the 2026 fall-back', () => {
+    // 1:59 EDT and 2:00 EST are 61 minutes apart in real time.
+    const before = new Date(normalizeEmnetTimestamp('2026-11-01T01:59:00')!).getTime();
+    const after  = new Date(normalizeEmnetTimestamp('2026-11-01T02:00:00')!).getTime();
+    expect(after - before).toBe(61 * 60_000);
+  });
+
+  it('leaves zoned, empty and unrecognized input alone', () => {
+    expect(normalizeEmnetTimestamp('2026-11-03T09:00:00Z')).toBe('2026-11-03T09:00:00Z');
+    expect(normalizeEmnetTimestamp('2026-11-03T09:00:00-05:00')).toBe('2026-11-03T09:00:00-05:00');
+    expect(normalizeEmnetTimestamp(null)).toBeNull();
+    expect(normalizeEmnetTimestamp(undefined)).toBeNull();
+    expect(normalizeEmnetTimestamp('')).toBeNull();
+    expect(normalizeEmnetTimestamp('yesterday')).toBe('yesterday');
   });
 });

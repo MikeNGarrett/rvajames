@@ -50,6 +50,7 @@
 
 import puppeteer, { type BrowserWorker } from '@cloudflare/puppeteer';
 import thresholds from '@/lib/safety/thresholds.json';
+import { formatRichmondOffsetSuffix, richmondUtcOffsetForLocal } from '@/lib/utils/date-tz';
 
 export const EMNET_URL =
   'https://apps.emnet.net/richmond-pub-map-app/?city=47&config=5c0cacee-7e95-4eea-922d-c736c83eb4b9';
@@ -277,10 +278,14 @@ function isValidRichmondCoord(lat: number, lng: number): boolean {
  * interpret them as UTC, which throws off the CSO window calculation by 4-5
  * hours depending on DST. Normalize by appending an explicit ET offset.
  *
- * DST handling: Richmond observes EDT (UTC-04:00) roughly Mar 14 - Nov 7 and
- * EST (UTC-05:00) the rest of the year. We pick the offset by the timestamp's
- * own month/day rather than the wall-clock at ingest time so a timestamp from
- * a previous DST regime is interpreted correctly.
+ * DST handling: the offset (EDT −04:00 / EST −05:00) is the one in effect at
+ * the timestamp's own wall-clock time, from the shared exact helper
+ * `richmondUtcOffsetForLocal`, not the wall-clock at ingest time, so a
+ * timestamp from a previous DST regime is interpreted correctly. For the two
+ * transition hours: the repeated 1:00–1:59 on fall-back day resolves to the
+ * earlier (EDT) instant, so a just-ingested reading is never placed in the
+ * future; the skipped 2:00–2:59 on spring-forward day resolves as EST, i.e.
+ * shifted forward an hour. See that helper for the full rule.
  *
  * Returns null if the input is missing/empty; returns the original string
  * unchanged if it already has a Z or numeric TZ offset.
@@ -289,18 +294,8 @@ export function normalizeEmnetTimestamp(ts: string | null | undefined): string |
   if (!ts) return null;
   // Already has TZ marker — keep as-is.
   if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(ts)) return ts;
-  // Parse the month + day to decide DST vs standard time.
-  const m = ts.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return ts; // unrecognized shape — return as-is rather than corrupt
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  // DST in US: 2nd Sunday of March to 1st Sunday of November.
-  // Quick approximation: Mar 14 - Nov 7 → EDT, otherwise EST.
-  const isEDT =
-    (month > 3 && month < 11) ||
-    (month === 3 && day >= 14) ||
-    (month === 11 && day <= 7);
-  return `${ts}${isEDT ? '-04:00' : '-05:00'}`;
+  if (!/^\d{4}-\d{2}-\d{2}/.test(ts)) return ts; // unrecognized shape — return as-is rather than corrupt
+  return `${ts}${formatRichmondOffsetSuffix(richmondUtcOffsetForLocal(ts))}`;
 }
 
 /**

@@ -12,7 +12,8 @@ import { waterQualityState } from '@/lib/safety/water-quality-season';
 //   effective_to   > ET-midnight-of-selected-day
 //
 // Bounds are UTC strings anchored to Eastern Time midnight, NOT UTC midnight.
-// Richmond uses EDT (UTC-4) roughly Mar 14–Nov 7, EST (UTC-5) otherwise.
+// Richmond uses EDT (UTC-4) from the 2nd Sunday of March to the 1st Sunday of
+// November (2026: Mar 8 – Nov 1), EST (UTC-5) otherwise.
 
 describe('buildAdvisoryDateFilter', () => {
   it('observed today (2026-05-30): EDT → bounds at T04:00:00Z', () => {
@@ -46,10 +47,8 @@ describe('buildAdvisoryDateFilter', () => {
   });
 
   it('fromLt is exactly one ET-day ahead of toGt (non-DST-transition dates)', () => {
-    // On DST fall-back day (Nov 7 in Richmond), the ET day is 25h long — that
-    // day is intentionally excluded here; it's tested separately below.
-    // Mar 14 (spring-forward) is 23h but both sides use EDT offset=4 → 24h. ✓
-    const dates = ['2026-01-01', '2026-03-14', '2026-09-30', '2026-11-15'];
+    // DST transition days (2026: Mar 8 = 23h, Nov 1 = 25h) are tested separately below.
+    const dates = ['2026-01-01', '2026-03-14', '2026-09-30', '2026-11-03', '2026-11-15'];
     for (const d of dates) {
       const f = buildAdvisoryDateFilter(d);
       const toLt = new Date(f.fromLt).getTime();
@@ -58,14 +57,38 @@ describe('buildAdvisoryDateFilter', () => {
     }
   });
 
-  it('DST fall-back day (2026-11-07): ET day is 25h — toGt uses EDT+4, fromLt uses EST+5', () => {
-    // Nov 7 = last EDT day. Nov 8 = first EST day. The advisory filter correctly
-    // spans the full 25-hour ET day rather than a truncated 24h UTC slice.
-    const f = buildAdvisoryDateFilter('2026-11-07');
-    expect(f.toGt).toBe('2026-11-07T04:00:00Z');   // EDT midnight start
-    expect(f.fromLt).toBe('2026-11-08T05:00:00Z');  // EST midnight start (25h later)
+  it('DST fall-back day (2026-11-01): ET day is 25h — toGt uses EDT+4, fromLt uses EST+5', () => {
+    // DST ended at 2:00 on Sun Nov 1 2026, so its midnight is EDT and Nov 2's is
+    // EST. The filter spans the full 25-hour ET day.
+    const f = buildAdvisoryDateFilter('2026-11-01');
+    expect(f.toGt).toBe('2026-11-01T04:00:00Z');   // EDT midnight start
+    expect(f.fromLt).toBe('2026-11-02T05:00:00Z');  // EST midnight start (25h later)
     const diff = new Date(f.fromLt).getTime() - new Date(f.toGt).getTime();
     expect(diff).toBe(90_000_000); // 25 hours in ms
+  });
+
+  it('the week after the 2026 fall back (Nov 2–7) is EST → T05:00:00Z on both bounds', () => {
+    // Regression: the old "Mar 14 – Nov 7" approximation returned EDT (T04) here.
+    for (const [d, next] of [['2026-11-03', '2026-11-04'], ['2026-11-07', '2026-11-08']]) {
+      const f = buildAdvisoryDateFilter(d);
+      expect(f.toGt).toBe(`${d}T05:00:00Z`);
+      expect(f.fromLt).toBe(`${next}T05:00:00Z`);
+    }
+  });
+
+  it('DST spring-forward day (2026-03-08): ET day is 23h — toGt uses EST+5, fromLt uses EDT+4', () => {
+    const f = buildAdvisoryDateFilter('2026-03-08');
+    expect(f.toGt).toBe('2026-03-08T05:00:00Z');   // EST midnight start
+    expect(f.fromLt).toBe('2026-03-09T04:00:00Z');  // EDT midnight start (23h later)
+    const diff = new Date(f.fromLt).getTime() - new Date(f.toGt).getTime();
+    expect(diff).toBe(82_800_000); // 23 hours in ms
+  });
+
+  it('the week after the 2026 spring forward (Mar 9–13) is EDT → T04:00:00Z', () => {
+    // Regression: the old approximation returned EST (T05) until Mar 14.
+    const f = buildAdvisoryDateFilter('2026-03-10');
+    expect(f.toGt).toBe('2026-03-10T04:00:00Z');
+    expect(f.fromLt).toBe('2026-03-11T04:00:00Z');
   });
 });
 
