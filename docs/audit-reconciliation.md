@@ -1399,7 +1399,12 @@ FOLLOW-UP  Homepage LCP regression after tile-expansion deploy (2026-06-05, refr
              A future regression-check pass can compare medians
              directly.
 
-OPEN   COLD-SEASON SAFETY MODEL + BACTERIA OFF-SEASON (2026-11-03)
+PART   COLD-SEASON SAFETY MODEL + BACTERIA OFF-SEASON (2026-11-03)
+       Phase 1 COMMITTED, awaiting deploy (user): 8bf0c9d foundations,
+       9bf8055 engine, fa5a8f2 Richmond Conditions, 4caf7de bacteria
+       off-season, f5800b0 cold banner, 8d0161c NWS grid AKQ 45,76,
+       a779739 AI alignment (+ verification fix). No migration.
+       Phase 2 OPEN.
        Plan: docs/cold-season-plan.md. Triggered by the live site calling
        60.3°F water "comfortable for families" with swimming SAFE on Nov 3,
        and by JRA bacteria testing (Memorial Day → Labor Day) having no

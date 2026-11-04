@@ -15,6 +15,7 @@ import {
   isWaterEdgeActivity,
   isPavedLocation,
   coldApparentPenalty,
+  formatWaterTempF,
   COLD_SEASON,
   type ColdAirZone,
   type ResolvedWater,
@@ -190,7 +191,7 @@ function waterContactContributions(slug: string, ctx: ActivityContext): AC[] {
   }
   if (ctx.waterQualityUntested) {
     out.push({
-      status: 'caution', source: 'water-quality',
+      status: 'caution', source: 'untested',
       reason: isSwim
         ? 'No bacteria testing until Memorial Day — skip swimming for 3 days after rain'
         : 'No bacteria testing until Memorial Day — skip water play for 3 days after rain',
@@ -851,7 +852,7 @@ export function swimToday(input: SwimTodayInput): SwimTodayResult {
 
   if (swim.status === 'safe') {
     const reason = input.water.source === 'reading' && input.water.tempF !== null
-      ? `Water ${Math.round(input.water.tempF)}°F — comfortable for swimming`
+      ? `Water ${formatWaterTempF(input.water.tempF)} — comfortable for swimming`
       : swim.reason;
     return { status: 'recommended', primaryReason: reason, contributingReasons: [reason] };
   }

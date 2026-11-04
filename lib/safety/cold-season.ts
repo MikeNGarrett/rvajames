@@ -153,9 +153,22 @@ export interface ColdVerdict {
   reason: string;
 }
 
+/**
+ * Whole degrees, except just under a band edge: 59.7°F rounds to "60°F",
+ * which is the next band up and would read "Water 60°F — very cold". There
+ * the value keeps one decimal so the number and the band agree.
+ */
+export function formatWaterTempF(tempF: number): string {
+  const rounded = Math.round(tempF);
+  const b = COLD_SEASON.waterBands;
+  const edges = [b.warmMinF, b.coolMinF, b.coldMinF];
+  if (rounded > tempF && edges.includes(rounded)) return `${(Math.floor(tempF * 10) / 10).toFixed(1)}°F`;
+  return `${rounded}°F`;
+}
+
 function waterPhrase(water: ResolvedWater): string {
   if (water.source === 'reading' && water.tempF !== null) {
-    return `Water ${Math.round(water.tempF)}°F`;
+    return `Water ${formatWaterTempF(water.tempF)}`;
   }
   return `Water is ${water.band ? bandLabel(water.band) : 'cold'} this time of year`;
 }

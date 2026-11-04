@@ -993,6 +993,13 @@ describe('swimToday (derived from the swim + wade verdicts)', () => {
     expect(r.primaryReason).toMatch(/elevated/);
   });
 
+  it('cool water + untested (adults, November): the cold-shock reason leads', () => {
+    const r = swimToday(tile({ water: water(65, '2026-11-03'), ageBucket: 'none', waterQualityUntested: true }));
+    expect(r.status).toBe('wade');
+    expect(r.primaryReason).toMatch(/cold-shock/);
+    expect(r.contributingReasons.join(' ')).toMatch(/No bacteria testing/);
+  });
+
   it('untested water off-season (warm September) caps at wade only', () => {
     const r = swimToday(tile({ water: water(74, '2026-09-15'), waterQualityUntested: true }));
     expect(r.status).toBe('wade');

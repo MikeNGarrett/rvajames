@@ -108,9 +108,10 @@ Labor Day (2026: May 25 – Sep 7). The site has no real notion of that season:
   5. CSO / water quality
   6. cold water
   7. ice / cold air
-  8. storm/winter watch
-  9. heat
-  10. gage caution
+  8. untested water (off-season) — *revised during P1 verification, see below*
+  9. storm/winter watch
+  10. heat
+  11. gage caution
 
   It is used by the chips, the non-riverwide verdicts, the card, and the swim tile. The `else-if` chains become worst-of.
 - **Water contact comes from `location_activities`, not tags.** Immersion means swim, wade, tubing, snorkeling, or kayak-*. Water's edge means rock-hop, fishing, or beach-access. Card step 4 (CSO) switches too:
@@ -161,7 +162,8 @@ Bands: warm ≥70, cool 60–69.9, cold 50–59.9, frigid <50.
 
 - One pure `samplingSeason(date)` (new `lib/safety/water-quality-season.ts`): Memorial Day = last Monday of May, Labor Day = first Monday of September, computed per year in America/New_York. Returns in/out of season, current season bounds, next start.
 - One `waterQualityState(reading, date)` used by every surface: **fresh** (sample ≤7 d) · **recent** (8–14 d) — shown in or out of season, so late-trailing samples (J41 on Sep 11) still count · **stale-in-season** (amber "no recent sample") · **off-season** (neutral). Replaces the 14-day checks in `today.ts`, `richmond-conditions.ts`, `derive-water-quality-advisories.ts`, and the panel's month check.
-- **Verdicts:** off-season contributes a `water-quality-untested` contribution to `combineVerdicts` (rank with CSO/water quality) that caps swim, wade, tubing, snorkeling at caution. In cold months the cold-water deny wins.
+- **Verdicts:** off-season contributes an `untested` contribution to `combineVerdicts` that caps swim, wade, tubing, snorkeling at caution. In cold months the cold-water deny wins.
+  - *Revised 2026-11-03 (P1 verification):* originally ranked with CSO/water quality. The scenario run showed adults in 60–69°F November water getting "No bacteria testing until Memorial Day" as the swim reason instead of the cold-shock warning (both caution). `untested` is a season-long standing caution, so it now ranks below cold water and ice (source `untested`, rank 8); it still explains warm September water on its own.
 - **Surfaces:** panel off-season card ("Bacteria testing runs Memorial Day–Labor Day. Next results around May 31, 2027. Last sampled Sep 3.") with no value, badge, or gauge; homepage card + Richmond "Quality" strip get a neutral "Not tested (off-season)" state (new `WaterQualityIcon` variant), shown only where there are water-contact activities.
 - **Scoping fix:** water-quality advisories apply only to their `location_ids` on the homepage, via the shared classifier.
 - **Mapping fix:** chapel-island → J41, huguenot-flatwater → J24; audit every location with water-contact activities and either map it or mark it "not tested"; fix the `thresholds.json` comments that contradict the mapping.

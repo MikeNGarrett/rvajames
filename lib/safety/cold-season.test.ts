@@ -14,6 +14,7 @@ import {
   isImmersionActivity,
   isWaterEdgeActivity,
   type ActivityStatus,
+  formatWaterTempF,
 } from './cold-season';
 
 const STRICTNESS: Record<ActivityStatus, number> = { safe: 0, caution: 1, deny: 2 };
@@ -150,5 +151,22 @@ describe('cold air', () => {
     expect(coldApparentPenalty(30)).toBe(15);
     expect(coldApparentPenalty(20)).toBe(25);
     expect(coldApparentPenalty(0)).toBe(40);
+  });
+});
+
+describe('formatWaterTempF — the number never contradicts the band', () => {
+  it('rounds normally away from band edges', () => {
+    expect(formatWaterTempF(60.3)).toBe('60°F');
+    expect(formatWaterTempF(42.4)).toBe('42°F');
+    expect(formatWaterTempF(75.6)).toBe('76°F');
+  });
+  it('keeps one decimal just under an edge (59.7°F is "very cold", not 60°F)', () => {
+    expect(formatWaterTempF(59.7)).toBe('59.7°F');
+    expect(formatWaterTempF(69.5)).toBe('69.5°F');
+    expect(formatWaterTempF(49.96)).toBe('49.9°F');
+  });
+  it('live 2026-11-03 late reading: reason and band agree', () => {
+    const v = coldWaterVerdict('swim', resolveWater(59.7, '2026-11-03'), '6-9');
+    expect(v?.reason).toMatch(/^Water 59\.7°F — very cold/);
   });
 });

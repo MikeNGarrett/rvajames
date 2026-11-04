@@ -15,13 +15,20 @@ export type VerdictSource =
   | 'storm'          // storm / flood warning
   | 'winter'         // winter stay-home
   | 'flood'          // flood stage, location flood closure, gage deny
-  | 'water-quality'  // CSO, bacteria, rain hold, untested water
+  | 'water-quality'  // CSO, bacteria exceedance, rain hold
   | 'cold-water'
   | 'exposure'       // ice / cold air near the river
+  | 'untested'       // off-season: no bacteria testing (a standing caution)
   | 'watch'          // storm or winter watch
   | 'heat'
   | 'gage';          // gage caution and the baseline
 
+/**
+ * 'untested' sits below cold water and ice: it's a season-long caution, so
+ * when cold water also cautions (adults in 60–69°F water in November) the
+ * cold-shock reason is the one worth showing. It still explains warm
+ * September water on its own.
+ */
 export const SOURCE_RANK: Record<VerdictSource, number> = {
   closure:         1,
   storm:           2,
@@ -30,9 +37,10 @@ export const SOURCE_RANK: Record<VerdictSource, number> = {
   'water-quality': 5,
   'cold-water':    6,
   exposure:        7,
-  watch:           8,
-  heat:            9,
-  gage:            10,
+  untested:        8,
+  watch:           9,
+  heat:            10,
+  gage:            11,
 };
 
 export interface Contribution<S extends string> {
