@@ -75,7 +75,8 @@ export async function getUpstreamCsoForLocation(
     // Date-overlap mode: advisory must cover the selected date.
     // Use ET midnight (not UTC midnight) so the day boundaries align with the
     // ET calendar date that `forSelectedDate` represents. Use separate offsets
-    // for start and end so DST fall-back days (Nov 7 → 8) span 25h correctly.
+    // for start and end so DST transition days (fall back = 25h, spring forward
+    // = 23h; 2026: Nov 1 and Mar 8) span the real ET day.
     const nextDay     = addOneDayISO(forSelectedDate);
     const startOffset = richmondUtcOffset(forSelectedDate);
     const endOffset   = richmondUtcOffset(nextDay);
