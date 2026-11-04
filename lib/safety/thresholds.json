@@ -74,8 +74,7 @@
       "safeMaxGageFt":  4.0,
       "denyMinGageFt":  5.5,
       "csoSensitive":   true,
-      "rain48hTriggerIn": 0.5,
-      "tempMinF":       60
+      "rain48hTriggerIn": 0.5
     },
     "rock-hopping": {
       "safeMaxGageFt":  3.5,
@@ -211,10 +210,6 @@
     }
   },
   "richmondConditions": {
-    "swim": {
-      "recommended_min_water_f": 70,
-      "wade_min_water_f":        60
-    },
     "happinessIndex": {
       "ideal_water_min_f":    72,
       "ideal_water_max_f":    84,
@@ -286,6 +281,7 @@
         { "atOrBelowF": 20, "penalty": 25 },
         { "atOrBelowF": 32, "penalty": 15 }
       ],
+      "seasonWaterPenalty": { "cool": 15, "cold": 25, "frigid": 25 },
       "tierPenalty": { "frost": 10, "icy": 30, "severe": 60 }
     },
     "exposure": {

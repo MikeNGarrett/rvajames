@@ -181,6 +181,58 @@ describe('FeelsLikeTile', () => {
   });
 });
 
+describe('FeelsLikeTile — cold side (2026-11-03)', () => {
+  it('a 56°F day is captioned "Cold stress", never "Heat stress"', () => {
+    const html = renderToStaticMarkup(
+      <FeelsLikeTile apparentTempF={56} heatZone="normal" coldZone="none" />,
+    );
+    expect(html).toContain('Cold stress');
+    expect(html).not.toContain('Heat stress');
+  });
+
+  it('freezing feels-like shows the cold chip', () => {
+    const html = renderToStaticMarkup(
+      <FeelsLikeTile apparentTempF={28} heatZone="normal" coldZone="freezing" />,
+    );
+    expect(html).toContain('Freezing');
+    expect(html).toContain('Cold stress');
+    expect(html).not.toContain('Normal');
+  });
+
+  it('dangerous cold uses danger colors', () => {
+    const html = renderToStaticMarkup(
+      <FeelsLikeTile apparentTempF={4} heatZone="normal" coldZone="dangerous" />,
+    );
+    expect(html).toContain('Dangerous cold');
+    expect(html).toContain('bg-status-danger');
+  });
+
+  it('null feels-like renders a dash and an sr-only explanation, no chip', () => {
+    const html = renderToStaticMarkup(
+      <FeelsLikeTile apparentTempF={null} heatZone="normal" />,
+    );
+    expect(html).toContain('—');
+    expect(html).toContain('Feels-like temperature unavailable');
+    expect(html).not.toContain('stress');
+  });
+});
+
+describe('SwimTodayTile — audience', () => {
+  it('names the age group the verdict is for', () => {
+    const html = renderToStaticMarkup(
+      <SwimTodayTile result={swimRecommended} waterTempF={75} ageBucket="6-9" />,
+    );
+    expect(html).toContain('Ages 6–9');
+  });
+
+  it('says "Adults" for the no-youngest-child bucket', () => {
+    const html = renderToStaticMarkup(
+      <SwimTodayTile result={swimRecommended} waterTempF={75} ageBucket="none" />,
+    );
+    expect(html).toContain('Adults');
+  });
+});
+
 // ─── NextHoursTile ────────────────────────────────────────────────────────────
 
 describe('NextHoursTile', () => {
@@ -218,6 +270,7 @@ const baseData: RichmondConditionsData = {
   happiness:          happinessExcellent,
   apparentTempF:      78,
   heatZone:           'normal',
+  coldZone:           'none',
   outlook:            outlookClear,
   waterTempF:         75,
   waterQualityStatus: 'safe',

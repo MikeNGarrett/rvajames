@@ -54,6 +54,8 @@ const coldSeasonSchema = z.object({
   happiness: z.object({
     coldApparentPenalties: z.array(z.object({ atOrBelowF: z.number(), penalty: z.number() })),
     tierPenalty: z.object({ frost: z.number(), icy: z.number(), severe: z.number() }),
+    /** Water-temp penalty when there's no reading and the band comes from the month default. */
+    seasonWaterPenalty: z.object({ cool: z.number(), cold: z.number(), frigid: z.number() }),
   }),
   exposure: z.object({
     chillyFeelsF: z.number(),

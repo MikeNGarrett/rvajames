@@ -14,10 +14,13 @@ import {
   isImmersionActivity,
   isWaterEdgeActivity,
   isPavedLocation,
+  coldApparentPenalty,
+  COLD_SEASON,
+  type ColdAirZone,
   type ResolvedWater,
   type WaterBand,
 } from './cold-season';
-import { combineVerdicts, ACTIVITY_ORDER, LOCATION_ORDER, type Contribution } from './combine';
+import { combineVerdicts, reasonsAt, ACTIVITY_ORDER, LOCATION_ORDER, type Contribution } from './combine';
 
 /**
  * SafetyStatus includes 'closed' for locations that are operationally
@@ -262,6 +265,18 @@ function contextContributions(slug: string, ctx: ActivityContext): AC[] {
   ];
 }
 
+/** Swimming's gage rule — shared by the river-wide chip and the swim tile. */
+function swimGageContributions(g: number): AC[] {
+  const sw = thresholds.riverWideActivities.swimming;
+  const out: AC[] = [{ status: 'safe', source: 'gage', reason: `Gage ${g} ft — normal range` }];
+  if (g > sw.denyMinGageFt) {
+    out.push({ status: 'deny', source: 'flood', reason: `Gage ${g} ft — above ${sw.denyMinGageFt} ft swim deny threshold` });
+  } else if (g > sw.safeMaxGageFt) {
+    out.push({ status: 'caution', source: 'gage', reason: `Gage ${g} ft — elevated, strong swimmers only` });
+  }
+  return out;
+}
+
 /**
  * Returns exactly 4 river-wide activity statuses in canonical order:
  * swimming → rock-hopping → kayaking-whitewater → hiking.
@@ -277,14 +292,7 @@ export function riverWideActivityStatuses(input: RiverwideInput): RiverwideActiv
   const rw = thresholds.riverWideActivities;
 
   const gage: Record<RiverwideActivitySlug, AC[]> = {
-    swimming: [
-      { status: 'safe', source: 'gage', reason: `Gage ${g} ft — normal range` },
-      ...(g > rw.swimming.denyMinGageFt
-        ? [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — above ${rw.swimming.denyMinGageFt} ft swim deny threshold` } as AC]
-        : g > rw.swimming.safeMaxGageFt
-          ? [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — elevated, strong swimmers only` } as AC]
-          : []),
-    ],
+    swimming: swimGageContributions(g),
     'rock-hopping': [
       { status: 'safe', source: 'gage', reason: `Gage ${g} ft — rocks well exposed` },
       ...(g >= rw['rock-hopping'].denyMinGageFt
@@ -799,23 +807,11 @@ const RC = thresholds.richmondConditions;
 
 export type SwimStatus = 'recommended' | 'wade' | 'avoid';
 
-export interface SwimTodayInput {
-  /** Latest water temperature in °F. Null when no fresh reading is available. */
-  waterTempF: number | null;
-  /** JRA water-quality bacterial advisory in effect right now. */
-  bacterialAdvisoryActive: boolean;
-  /** Active CSO advisory window covers today. */
-  csoActiveRecent: boolean;
-  /** River is at or above flood stage. */
-  floodStage: boolean;
-  /**
-   * Latest Westham gage height (ft). Null when no fresh reading. Used to deny
-   * swimming once the river is above the swim-deny threshold — the same
-   * threshold the per-location swim chips use, so the headline swim verdict and
-   * the location cards can't disagree.
-   */
-  gageFt: number | null;
-}
+/**
+ * The metro-wide context (Westham gage, latest water temp or season band,
+ * CSO, bacteria, storm and cold gates) at the family's youngest age.
+ */
+export type SwimTodayInput = NonRiverwideInput;
 
 export interface SwimTodayResult {
   status: SwimStatus;
@@ -826,75 +822,49 @@ export interface SwimTodayResult {
 }
 
 /**
- * Decide swim status for the day.
+ * The swim tile, DERIVED from the same swim and wade verdicts as the
+ * activity chips — so the tile can never say "Recommended" while the swim
+ * chip says no (the 2026-11-03 bug: 60°F water, tile "Wade only — comfortable
+ * for wading", chip "safe").
  *
- * Avoid reasons are tried in priority order so the most actionable signal is
- * the primary one shown under the badge:
- *   1. flood stage    (physical hazard, overrides everything)
- *   2. high water     (gage above the swim-deny threshold — strong current)
- *   3. bacterial      (health hazard, water quality already failed)
- *   4. CSO window     (health hazard, contamination probable)
- *   5. cold water     (hypothermia / shock risk under 60°F)
- * Then:
- *   60 ≤ T < 70 → wade-only (too cold for swim, ok for ankle play)
- *   T ≥ 70     → recommended
- *   null T     → wade with explicit "data unavailable" reason
+ *   swim safe                → recommended
+ *   swim not safe, wade OK   → wade   (wade safe or caution)
+ *   wade denied too          → avoid
+ *
+ * The primary reason is always the one that blocked swimming (highest
+ * precedence at the swim verdict's status); "avoid" lists every deny reason.
  */
 export function swimToday(input: SwimTodayInput): SwimTodayResult {
-  const reasons: string[] = [];
+  const g = input.gageFt;
+  const swimC: AC[] = [
+    ...(g !== null
+      ? swimGageContributions(g)
+      : [{ status: 'safe', source: 'gage', reason: 'River gauge unavailable — check conditions on site' } as AC]),
+    ...contextContributions('swimming', input),
+  ];
+  const wadeC: AC[] = [
+    ...nonRiverwideGageContributions('wade', g),
+    ...contextContributions('wade', input),
+  ];
+  const swim = combineVerdicts(swimC, ACTIVITY_ORDER);
+  const wade = combineVerdicts(wadeC, ACTIVITY_ORDER);
 
-  const swimDenyGageFt = thresholds.riverWideActivities.swimming.denyMinGageFt;
-  if (input.floodStage) {
-    reasons.push('River at flood stage — strong currents and submerged hazards.');
-  } else if (input.gageFt !== null && input.gageFt > swimDenyGageFt) {
-    // Below flood stage but above the swim-deny gage — matches the per-location
-    // swim chips so the headline verdict and the cards stay consistent.
-    reasons.push(
-      `River is high at ${input.gageFt.toFixed(1)} ft — strong current, swimming unsafe above ${swimDenyGageFt} ft.`,
-    );
-  }
-  if (input.bacterialAdvisoryActive) {
-    reasons.push('Bacterial water-quality advisory in effect.');
-  }
-  if (input.csoActiveRecent) {
-    reasons.push('Sewer overflow in the past 72 hours — bacterial contamination likely.');
-  }
-  if (input.waterTempF !== null && input.waterTempF < 60) {
-    reasons.push(`Water is ${input.waterTempF.toFixed(0)}°F — too cold for safe immersion.`);
-  }
-
-  if (reasons.length > 0) {
-    return {
-      status:              'avoid',
-      primaryReason:       reasons[0],
-      contributingReasons: reasons,
-    };
+  if (swim.status === 'safe') {
+    const reason = input.water.source === 'reading' && input.water.tempF !== null
+      ? `Water ${Math.round(input.water.tempF)}°F — comfortable for swimming`
+      : swim.reason;
+    return { status: 'recommended', primaryReason: reason, contributingReasons: [reason] };
   }
 
-  if (input.waterTempF === null) {
-    const reason = 'Water temperature unavailable — wade with caution.';
-    return {
-      status:              'wade',
-      primaryReason:       reason,
-      contributingReasons: [reason],
-    };
+  if (wade.status !== 'deny') {
+    const reasons = [...reasonsAt(swimC, swim.status)];
+    if (wade.reason && !reasons.includes(wade.reason)) reasons.push(wade.reason);
+    return { status: 'wade', primaryReason: reasons[0], contributingReasons: reasons };
   }
 
-  if (input.waterTempF < RC.swim.recommended_min_water_f) {
-    const reason = `Water is ${input.waterTempF.toFixed(0)}°F — comfortable for wading, cool for swimming.`;
-    return {
-      status:              'wade',
-      primaryReason:       reason,
-      contributingReasons: [reason],
-    };
-  }
-
-  const reason = `Water is ${input.waterTempF.toFixed(0)}°F — comfortable for swimming.`;
-  return {
-    status:              'recommended',
-    primaryReason:       reason,
-    contributingReasons: [reason],
-  };
+  const primary = swim.status === 'deny' ? swim.reason : wade.reason;
+  const others = reasonsAt([...swimC, ...wadeC], 'deny').filter((r) => r !== primary);
+  return { status: 'avoid', primaryReason: primary, contributingReasons: [primary, ...others] };
 }
 
 // ── Happiness Index ───────────────────────────────────────────────────────────
@@ -903,13 +873,26 @@ export type HappinessBand = 'excellent' | 'good' | 'fair' | 'poor' | 'avoid';
 
 export interface HappinessIndexInput {
   waterTempF:    number | null;
-  apparentTempF: number;
+  /**
+   * Resolved water band. Used only when waterTempF is null and the band came
+   * from the month default — USGS often drops winter water temp, and "no
+   * reading" must not read as "ideal water" in January.
+   */
+  waterBand?:    WaterBand | null;
+  /** Feels-like °F. Null when there's no air temperature at all (no penalty). */
+  apparentTempF: number | null;
   wetBulbF:      number;
   /** Max precipitation probability in the next 4 hours, 0–100. */
   precip4hChance: number;
   uv:            number;
+  /**
+   * Worst NON-winter advisory severity. Winter / cold / frost alerts are
+   * scored through `coldTier` instead, so they aren't counted twice.
+   */
   advisorySeverity: 'none' | 'low' | 'moderate' | 'high' | 'extreme';
   closuresAtTopLocations: number;
+  /** Near-river cold exposure tier (coldExposureStatus). */
+  coldTier?:     ColdTier;
 }
 
 export interface HappinessIndexResult {
@@ -924,17 +907,23 @@ export interface HappinessIndexResult {
  *
  * Penalty table (each capped, see code for the cap values):
  *   water temp out of [72, 84]°F   : -2 per °F off, cap -25
+ *     (no reading: month-default band → coldSeason.happiness.seasonWaterPenalty)
  *   apparent temp out of [68, 82]°F: -2 per °F off, cap -20
+ *   cold feels-like (≤32/≤20/≤10°F): -15 / -25 / -40 on top (largest applies)
  *   wet bulb zone                  : 0 / -10 / -25 / -40 / -60
  *   precip 4h chance               : -0.3 per pct, cap -30
  *   UV                             : 0 (<8), -10 (8-9), -15 (≥10)
  *   advisory severity              : 0 / -5 / -15 / -30 / -45
+ *   cold exposure tier             : frost -10, icy -30, severe -60
  *   closures at top locations      : -3 per, cap -15
  *
- * Null water temp does not penalise — uncertainty isn't badness.
+ * The capped apparent-temp deviation alone can't move a freezing day below
+ * "fair" — the cold penalties are what take a 20°F day to "poor" and a
+ * single-digit wind chill to "avoid".
  */
 export function happinessIndex(input: HappinessIndexInput): HappinessIndexResult {
   const cfg = RC.happinessIndex;
+  const cold = COLD_SEASON.happiness;
   let score = 100;
 
   // Water temp deviation from the ideal band
@@ -946,16 +935,21 @@ export function happinessIndex(input: HappinessIndexInput): HappinessIndexResult
           ? input.waterTempF - cfg.ideal_water_max_f
           : 0;
     score -= Math.min(25, wOff * 2);
+  } else if (input.waterBand && input.waterBand !== 'warm') {
+    score -= cold.seasonWaterPenalty[input.waterBand];
   }
 
-  // Apparent temp deviation
-  const aOff =
-    input.apparentTempF < cfg.ideal_apparent_min_f
-      ? cfg.ideal_apparent_min_f - input.apparentTempF
-      : input.apparentTempF > cfg.ideal_apparent_max_f
-        ? input.apparentTempF - cfg.ideal_apparent_max_f
-        : 0;
-  score -= Math.min(20, aOff * 2);
+  // Apparent temp deviation + cold-side penalty
+  if (input.apparentTempF !== null) {
+    const aOff =
+      input.apparentTempF < cfg.ideal_apparent_min_f
+        ? cfg.ideal_apparent_min_f - input.apparentTempF
+        : input.apparentTempF > cfg.ideal_apparent_max_f
+          ? input.apparentTempF - cfg.ideal_apparent_max_f
+          : 0;
+    score -= Math.min(20, aOff * 2);
+    score -= coldApparentPenalty(input.apparentTempF);
+  }
 
   // Wet bulb zone — map via heatStressZone thresholds (same as wet-bulb.ts)
   const zone: HeatStressZone =
@@ -976,6 +970,10 @@ export function happinessIndex(input: HappinessIndexInput): HappinessIndexResult
   // Advisories
   score -= { none: 0, low: 5, moderate: 15, high: 30, extreme: 45 }[input.advisorySeverity];
 
+  // Cold exposure tier (frost / icy / severe)
+  const tier = input.coldTier ?? 'none';
+  if (tier === 'frost' || tier === 'icy' || tier === 'severe') score -= cold.tierPenalty[tier];
+
   // Closures
   score -= Math.min(15, input.closuresAtTopLocations * 3);
 
@@ -988,6 +986,22 @@ export function happinessIndex(input: HappinessIndexInput): HappinessIndexResult
     band:      band.name as HappinessBand,
     bandLabel: band.label,
   };
+}
+
+/**
+ * Worst advisory severity for the happiness penalty, excluding winter / cold /
+ * frost alerts (scored via the cold tier) — a Freeze Warning is CAP "Severe"
+ * and would otherwise cost 30 points on top of its tier penalty.
+ */
+export function happinessAdvisorySeverity(
+  advisories: SevereWeatherAdvisoryInput[],
+): HappinessIndexInput['advisorySeverity'] {
+  const order = ['extreme', 'high', 'moderate', 'low'] as const;
+  const counted = advisories.filter((a) => {
+    const fam = classifyAlert(a).family;
+    return fam !== 'winter' && fam !== 'cold' && fam !== 'frost';
+  });
+  return order.find((s) => counted.some((a) => a.severity === s)) ?? 'none';
 }
 
 // ── Headline (deterministic, paired with AI microcopy) ────────────────────────
@@ -1158,60 +1172,126 @@ export function coldExposureStatus(advisories: SevereWeatherAdvisoryInput[]): Co
 }
 
 /**
- * Returns a 3–7 word headline for the section. The full table is too large
- * to enumerate (5 bands × 3 swim × 5 zones = 75 combos) — we cover the
- * common cases explicitly and fall back to a band-only headline otherwise.
+ * Every headline the Richmond Conditions section can show. One constant so
+ * the AI system prompt can list them verbatim (it's told never to contradict
+ * the headline) and tests can assert on the vocabulary.
+ */
+export const HEADLINES = {
+  stormWarning:       'Severe weather — seek shelter now',
+  winterStorm:        'Winter storm — stay home today',
+  dangerousCold:      'Dangerous cold — stay home today',
+  stormWatch:         'Severe weather watch — skip the river',
+  icy:                'Icy today — stay away from the river',
+  bitterColdAlert:    'Bitter cold — keep away from the water',
+  avoid:              'Stay home today',
+  heatAlert:          'Heat alert — water and shade today',
+  hotPoor:            'Hot day — pack water, find shade',
+  frost:              'Frosty start — stay off slick rocks',
+  bitterAir:          'Bitter cold — keep visits short',
+  freezingAir:        'Cold day — bundle up, keep it short',
+  poor:               'Tough conditions today',
+  chillyAir:          'Chilly day — dress warm, stay dry',
+  fairHeat:           'OK day — pack water',
+  fair:               'Fair day to be out',
+  goodColdWater:      "Good day for the trails — water's cold",
+  goodWade:           'Decent day — good for wading',
+  goodAvoid:          'Decent day, but swimming not recommended',
+  good:               'Solid day for the river',
+  excellentHeat:      'Good day — pack water, take shade breaks',
+  excellentColdWater: "Great day for the trails — water's cold",
+  excellentWade:      'Great day — good for wading',
+  excellentAvoid:     'Great day, but swimming not recommended',
+  excellent:          'Great day to head out',
+  fallback:           'Check conditions before heading out',
+} as const;
+
+export type HeadlineKey = keyof typeof HEADLINES;
+
+export interface HeadlineColdContext {
+  /** Near-river cold exposure (coldExposureStatus). */
+  cold?:      { tier: ColdTier; kind?: ColdExposureResult['kind'] };
+  /** Resolved water band — anything below warm drops the wading/swim framing. */
+  waterBand?: WaterBand | null;
+  /** Feels-like zone (coldAirZone). */
+  airZone?:   ColdAirZone;
+}
+
+/**
+ * Returns a 3–7 word headline for the section, keyed into HEADLINES.
  *
- * Editorial principles (per user review 2026-06-02):
- *   1. No directional language ("water still warming" / "water's a bit
- *      cool"). Seasonally false in fall. State conditions, not trajectory.
+ * Precedence (worst first):
+ *   storm warning → winter stay-home → storm watch → icy stay-away →
+ *   happiness "avoid" → heat → frost → cold air → band × swim × water.
+ *
+ * Editorial principles (per user review 2026-06-02, extended 2026-11-03):
+ *   1. No directional language ("water still warming"). State conditions,
+ *      not trajectory.
  *   2. Heat warnings always include "water" + "shade" guidance.
- *   3. Swim status surfaced when meaningful:
- *        - wade  → "good for wading"
- *        - avoid → "swimming not recommended" (informative, not alarming)
- *        - recommended → no special mention (the day's headline carries it)
+ *   3. Swim status surfaced when meaningful — but never "good for wading"
+ *      or "Solid day for the river" when the water is below 70°F: cold
+ *      water days point families at the trails instead.
+ *   4. Winter alerts never use storm / "seek shelter" wording.
  *
  * Why pair this with AI microcopy: the headline is the LCP-eligible
  * deterministic text (paints from initial HTML); the AI sentence below
  * adds situational context that varies day to day.
  */
+export function headlineKeyForRichmondConditions(
+  band: HappinessBand,
+  swim: SwimStatus,
+  heatZone: HeatStressZone,
+  severeWeather: SevereWeatherTier = 'none',
+  ctx: HeadlineColdContext = {},
+): HeadlineKey {
+  const coldTier = ctx.cold?.tier ?? 'none';
+  const coldKind = ctx.cold?.kind ?? null;
+  const air = ctx.airZone ?? 'none';
+  const coldWater = ctx.waterBand != null && ctx.waterBand !== 'warm';
+
+  // ── Physical-safety overrides ───────────────────────────────────────────
+  if (severeWeather === 'warning') return 'stormWarning';
+  if (coldTier === 'severe')       return coldKind === 'cold' ? 'dangerousCold' : 'winterStorm';
+  if (severeWeather === 'watch')   return 'stormWatch';
+  if (coldTier === 'icy')          return coldKind === 'cold' ? 'bitterColdAlert' : 'icy';
+
+  // ── Highest-severity gates ──────────────────────────────────────────────
+  if (band === 'avoid')                                  return 'avoid';
+  if (heatZone === 'avoid' || heatZone === 'danger')     return 'heatAlert';
+  if (band === 'poor' && heatZone === 'extreme')         return 'hotPoor';
+  if (coldTier === 'frost')                              return 'frost';
+  if (air === 'bitter' || air === 'dangerous')           return 'bitterAir';
+  if (air === 'freezing')                                return 'freezingAir';
+  if (band === 'poor')                                   return 'poor';
+  if (air === 'chilly')                                  return 'chillyAir';
+
+  // ── Fair band ───────────────────────────────────────────────────────────
+  if (band === 'fair' && heatZone === 'caution')         return 'fairHeat';
+  if (band === 'fair')                                   return 'fair';
+
+  // ── Good band (modulated by swim status) ────────────────────────────────
+  if (band === 'good' && coldWater)                      return 'goodColdWater';
+  if (band === 'good' && swim === 'wade')                return 'goodWade';
+  if (band === 'good' && swim === 'avoid')               return 'goodAvoid';
+  if (band === 'good')                                   return 'good'; // swim recommended
+
+  // ── Excellent band (heat caution still gets water+shade) ────────────────
+  if (band === 'excellent' && swim === 'recommended' && heatZone === 'caution') return 'excellentHeat';
+  if (band === 'excellent' && coldWater)                 return 'excellentColdWater';
+  if (band === 'excellent' && swim === 'wade')           return 'excellentWade';
+  if (band === 'excellent' && swim === 'avoid')          return 'excellentAvoid';
+  if (band === 'excellent')                              return 'excellent';
+
+  return 'fallback'; // unreachable
+}
+
 export function headlineForRichmondConditions(
   band: HappinessBand,
   swim: SwimStatus,
   heatZone: HeatStressZone,
   severeWeather: SevereWeatherTier = 'none',
+  ctx: HeadlineColdContext = {},
 ): string {
-  // ── Severe weather overrides everything ──────────────────────────────────
-  // An active NWS watch/warning is a physical-safety signal that trumps any
-  // happiness/heat/swim framing — never show a cheerful headline under it.
-  if (severeWeather === 'warning') return 'Severe weather — seek shelter now';
-  if (severeWeather === 'watch')   return 'Severe weather watch — skip the river';
-
-  // ── Highest-severity gates ──────────────────────────────────────────────
-  if (band === 'avoid')                                  return 'Stay home today';
-  if (heatZone === 'avoid' || heatZone === 'danger')     return 'Heat alert — water and shade today';
-  if (band === 'poor' && heatZone === 'extreme')         return 'Hot day — pack water, find shade';
-  if (band === 'poor')                                   return 'Tough conditions today';
-
-  // ── Fair band ───────────────────────────────────────────────────────────
-  if (band === 'fair' && heatZone === 'caution')         return 'OK day — pack water';
-  if (band === 'fair')                                   return 'Fair day to be out';
-
-  // ── Good band (modulated by swim status) ────────────────────────────────
-  if (band === 'good' && swim === 'wade')                return 'Decent day — good for wading';
-  if (band === 'good' && swim === 'avoid')               return 'Decent day, but swimming not recommended';
-  if (band === 'good')                                   return 'Solid day for the river'; // swim recommended
-
-  // ── Excellent band (heat caution still gets water+shade) ────────────────
-  if (band === 'excellent' && swim === 'recommended' && heatZone === 'caution') {
-    return 'Good day — pack water, take shade breaks';
-  }
-  if (band === 'excellent' && swim === 'wade')           return 'Great day — good for wading';
-  if (band === 'excellent' && swim === 'avoid')          return 'Great day, but swimming not recommended';
-  if (band === 'excellent')                              return 'Great day to head out';
-
-  // Fallback (should be unreachable)
-  return 'Check conditions before heading out';
+  return HEADLINES[headlineKeyForRichmondConditions(band, swim, heatZone, severeWeather, ctx)];
 }
 
 // ── Next Hours Outlook ────────────────────────────────────────────────────────
@@ -1283,12 +1363,32 @@ export function nextHoursOutlook(
     : forecastBlob.includes('partly') || forecastBlob.includes('few')   ? 'partly'
     : 'clear';
 
-  // Precipitation summary — derive from worst forecast term in the window.
+  // Precipitation summary — derive from the worst forecast term in the
+  // window. Priority: thunder > freezing rain/drizzle (glaze ice) > sleet /
+  // wintry mix > snow > heavy rain > rain. Snow is checked before "heavy" so
+  // "Heavy Snow" never reads as "Heavy rain", and freezing rain before rain
+  // so it never reads as plain "Rain likely".
+  const likely = precipitationChance >= 60;
   const precipitationSummary = (() => {
     if (forecastBlob.includes('thunder')) return 'Thunderstorms possible';
+    if (forecastBlob.includes('freezing rain') || forecastBlob.includes('freezing drizzle')) {
+      return 'Freezing rain — icy surfaces';
+    }
+    if (
+      forecastBlob.includes('sleet') || forecastBlob.includes('wintry mix')
+      || forecastBlob.includes('ice pellets') || forecastBlob.includes('rain and snow')
+    ) {
+      return likely ? 'Wintry mix likely' : 'Wintry mix possible';
+    }
+    if (forecastBlob.includes('blizzard')) return 'Blizzard conditions';
+    if (forecastBlob.includes('snow')) {
+      if (forecastBlob.includes('heavy snow')) return 'Heavy snow';
+      return likely ? 'Snow likely' : 'Snow possible';
+    }
+    if (forecastBlob.includes('flurries')) return 'Flurries possible';
     if (forecastBlob.includes('heavy'))   return 'Heavy rain';
-    if (forecastBlob.includes('rain') || forecastBlob.includes('showers')) {
-      return precipitationChance >= 60 ? 'Rain likely' : 'Showers possible';
+    if (forecastBlob.includes('rain') || forecastBlob.includes('showers') || forecastBlob.includes('drizzle')) {
+      return likely ? 'Rain likely' : 'Showers possible';
     }
     if (precipitationChance >= 30) return 'Chance of precipitation';
     return 'No rain expected';

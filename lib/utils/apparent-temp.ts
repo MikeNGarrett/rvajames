@@ -81,18 +81,34 @@ function windChillF(tempF: number, windMph: number): number {
  * Apparent temperature in °F. Picks the regime appropriate to the
  * ambient conditions; falls back to ambient T when neither regime
  * applies (e.g. mild day, low wind).
+ *
+ * Humidity and wind are each optional: wind chill needs only wind, heat
+ * index needs only humidity. A missing input skips its regime rather than
+ * skipping the whole calculation — previously a null humidity also dropped
+ * the wind chill, so a 30°F / 15 mph day read "feels like 30°F".
  */
 export function apparentTemperatureF(
   ambientF: number,
-  relativeHumidityPct: number,
-  windMph: number,
+  relativeHumidityPct: number | null,
+  windMph: number | null,
 ): number {
   // Hot regime takes precedence (rare overlap with cold).
-  if (ambientF >= 80 && relativeHumidityPct >= 40) {
+  if (ambientF >= 80 && relativeHumidityPct !== null && relativeHumidityPct >= 40) {
     return heatIndexF(ambientF, relativeHumidityPct);
   }
-  if (ambientF <= 50 && windMph > 3) {
+  if (ambientF <= 50 && windMph !== null && windMph > 3) {
     return windChillF(ambientF, windMph);
   }
   return ambientF;
+}
+
+/**
+ * Parses an NWS hourly `windSpeed` string ("10 mph", "5 to 15 mph") into
+ * mph, taking the upper bound of a range. Null when unparseable.
+ */
+export function parseNwsWindMph(windSpeed: string | null | undefined): number | null {
+  if (!windSpeed) return null;
+  const nums = windSpeed.match(/\d+(?:\.\d+)?/g);
+  if (!nums || nums.length === 0) return null;
+  return Math.max(...nums.map(Number));
 }

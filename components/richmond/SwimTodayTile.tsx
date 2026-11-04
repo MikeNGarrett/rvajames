@@ -2,7 +2,9 @@
  * SwimTodayTile — Richmond Conditions section, primary tile #1.
  *
  * Shows the family's "can we get in the water?" decision as a colored
- * badge + one-line reason. Native <details> lets users tap to see all
+ * badge + one-line reason. The status is derived from the same swim and
+ * wade verdicts as the activity chips (swimToday in lib/safety/rules), at
+ * the selected youngest age. Native <details> lets users tap to see all
  * contributing reasons (e.g., flood AND cold water AND CSO at once).
  *
  * Status color map (matches the project's semantic status tokens):
@@ -17,11 +19,21 @@
  */
 
 import type { SwimTodayResult } from '@/lib/safety/rules';
+import { AGE_BUCKET_LABELS, type AgeBucket } from '@/lib/url-state';
 
 interface Props {
   result: SwimTodayResult;
   /** Latest water temp in °F; null when unavailable. Surfaced as a secondary stat. */
   waterTempF: number | null;
+  /**
+   * Youngest-age bucket the verdict was computed for. Cold water is age-aware
+   * (no swimming under 14 below 70°F), so the tile says who it's for.
+   */
+  ageBucket?: AgeBucket;
+}
+
+function audienceLabel(bucket: AgeBucket): string {
+  return bucket === 'none' ? 'Adults' : AGE_BUCKET_LABELS[bucket];
 }
 
 const STATUS_LABEL: Record<SwimTodayResult['status'], string> = {
@@ -42,7 +54,7 @@ const STATUS_BADGE: Record<SwimTodayResult['status'], string> = {
   avoid:       'bg-status-danger text-status-danger-fg',
 };
 
-export function SwimTodayTile({ result, waterTempF }: Props) {
+export function SwimTodayTile({ result, waterTempF, ageBucket }: Props) {
   const hasMore = result.contributingReasons.length > 1;
 
   return (
@@ -54,6 +66,9 @@ export function SwimTodayTile({ result, waterTempF }: Props) {
     >
       <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary">
         Swim today
+        {ageBucket && (
+          <span className="font-medium normal-case tracking-normal"> · {audienceLabel(ageBucket)}</span>
+        )}
       </p>
 
       <span

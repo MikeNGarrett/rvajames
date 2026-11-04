@@ -81,6 +81,7 @@ import type {
   NextHoursOutlook,
 } from '@/lib/safety/rules';
 import type { HeatStressZone } from '@/lib/utils/wet-bulb';
+import type { ColdAirZone } from '@/lib/safety/cold-season';
 import type { AgeBucket } from '@/lib/url-state';
 
 /** Deterministic data slice consumed by the section (built server-side). */
@@ -89,8 +90,11 @@ export interface RichmondConditionsData {
   headline:        string;
   swim:            SwimTodayResult;
   happiness:       HappinessIndexResult;
-  apparentTempF:   number;
+  /** Feels-like °F; null when no air temperature is available. */
+  apparentTempF:   number | null;
   heatZone:        HeatStressZone;
+  /** Cold-side mirror of heatZone (coldAirZone); 'none' above 45°F feels-like. */
+  coldZone:        ColdAirZone;
   outlook:         NextHoursOutlook;
   waterTempF:      number | null;
   /**
@@ -156,10 +160,11 @@ export function RichmondConditionsSection({ date, ageBucket, data }: Props) {
 
       {/* Three primary tiles */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
-        <SwimTodayTile result={data.swim} waterTempF={data.waterTempF} />
+        <SwimTodayTile result={data.swim} waterTempF={data.waterTempF} ageBucket={ageBucket} />
         <FeelsLikeTile
           apparentTempF={data.apparentTempF}
           heatZone={data.heatZone}
+          coldZone={data.coldZone}
           sparkPoints={data.feelsLikeSparkPoints}
         />
         <NextHoursTile outlook={data.outlook} />

@@ -71,7 +71,7 @@ export default async function Home({ searchParams }: Props) {
   // because the resolver needs upriver water temp + gage; cheap to compute
   // since the heavy lifting is already in metroState.
   const richmondData = data.mode === 'observed'
-    ? await getRichmondConditionsData(dateStr, metroState)
+    ? await getRichmondConditionsData(dateStr, metroState, ageBucket)
     : null;
 
   // First-visit banner — render in initial HTML only if the user hasn't

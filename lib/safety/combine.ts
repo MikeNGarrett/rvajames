@@ -22,7 +22,7 @@ export type VerdictSource =
   | 'heat'
   | 'gage';          // gage caution and the baseline
 
-const SOURCE_RANK: Record<VerdictSource, number> = {
+export const SOURCE_RANK: Record<VerdictSource, number> = {
   closure:         1,
   storm:           2,
   winter:          3,
@@ -70,3 +70,17 @@ export function combineVerdicts<S extends string>(
 
 export const ACTIVITY_ORDER = ['deny', 'caution', 'safe'] as const;
 export const LOCATION_ORDER = ['closed', 'danger', 'caution', 'safe'] as const;
+
+/**
+ * Every distinct, non-empty reason at one status, highest-precedence source
+ * first. For surfaces that list all contributing reasons (the swim tile's
+ * "flood AND cold water AND sewer overflow" disclosure).
+ */
+export function reasonsAt<S extends string>(contributions: Contribution<S>[], status: S): string[] {
+  const seen = new Set<string>();
+  return contributions
+    .filter((c) => c.status === status && c.reason !== '')
+    .sort((a, b) => SOURCE_RANK[a.source] - SOURCE_RANK[b.source])
+    .map((c) => c.reason)
+    .filter((r) => (seen.has(r) ? false : (seen.add(r), true)));
+}

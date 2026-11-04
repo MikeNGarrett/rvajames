@@ -10,6 +10,9 @@ import {
   nonRiverwideActivityVerdict,
   type ColdTier,
   type OperationalStatusOverride,
+  type NonRiverwideInput,
+  HEADLINES,
+  happinessAdvisorySeverity,
   rapidsClass,
   riverWideActivityStatuses,
   riverConditionSummary,
@@ -903,84 +906,120 @@ describe('riverConditionSummary', () => {
 
 // ─── Richmond Conditions — sub-goal 87 ───────────────────────────────────────
 
-describe('swimToday', () => {
-  const baseSafe = {
-    bacterialAdvisoryActive: false,
-    csoActiveRecent:            false,
-    floodStage:              false,
-    gageFt:                  3.0,
-  } as const;
 
-  it('returns recommended when water is warm and no advisories', () => {
-    const r = swimToday({ ...baseSafe, waterTempF: 75 });
+describe('swimToday (derived from the swim + wade verdicts)', () => {
+  const tile = (over: Partial<NonRiverwideInput> = {}): NonRiverwideInput => ({
+    gageFt:            3.0,
+    water:             water(75),
+    ageBucket:         '6-9',
+    rain48hIn:         0,
+    activeCSOAdvisory: false,
+    severeWeather:     'none',
+    cold:              'none',
+    ...over,
+  });
+
+  it('returns recommended when water is warm and nothing else blocks it', () => {
+    const r = swimToday(tile());
     expect(r.status).toBe('recommended');
     expect(r.primaryReason).toContain('75°F');
   });
 
-  it('returns wade when water is 60-69°F', () => {
-    expect(swimToday({ ...baseSafe, waterTempF: 65 }).status).toBe('wade');
-    expect(swimToday({ ...baseSafe, waterTempF: 60 }).status).toBe('wade');
-    expect(swimToday({ ...baseSafe, waterTempF: 69 }).status).toBe('wade');
-  });
-
-  it('returns wade with explicit "data unavailable" reason when water temp is null', () => {
-    const r = swimToday({ ...baseSafe, waterTempF: null });
+  it('Nov 3 regression: 60.3°F water at ages 6–9 → wade only, never "comfortable"', () => {
+    const r = swimToday(tile({ water: water(60.3, '2026-11-03') }));
     expect(r.status).toBe('wade');
-    expect(r.primaryReason).toMatch(/unavailable/i);
+    expect(r.primaryReason).toMatch(/too cold for kids to swim/);
+    expect(r.contributingReasons.join(' ')).not.toMatch(/comfortable/i);
+    // The wade note says how to wade in cold water.
+    expect(r.contributingReasons.join(' ')).toMatch(/brief/);
   });
 
-  it('returns avoid for water below 60°F (cold-water hazard)', () => {
-    const r = swimToday({ ...baseSafe, waterTempF: 55 });
+  it('agrees with the swim chip at every age (60.3°F, Nov 3)', () => {
+    for (const ageBucket of ['0-2', '3-5', '6-9', '10-13', '14+', 'none'] as const) {
+      const ctx = tile({ water: water(60.3, '2026-11-03'), ageBucket });
+      const chip = rwFind(riverWideActivityStatuses({ ...ctx, upriverGageFt: 3.0 }), 'swimming')!;
+      const r = swimToday(ctx);
+      // The tile is "recommended" exactly when the swim chip is safe.
+      expect(r.status === 'recommended', ageBucket).toBe(chip.status === 'safe');
+      expect(chip.status, ageBucket).not.toBe('safe');
+    }
+  });
+
+  it('cool water for teens/adults: swim caution → wade only, with the cold-shock reason first', () => {
+    const r = swimToday(tile({ water: water(65), ageBucket: '14+' }));
+    expect(r.status).toBe('wade');
+    expect(r.primaryReason).toMatch(/cold-shock/);
+  });
+
+  it('frigid water (42°F) → avoid: wading is denied too', () => {
+    const r = swimToday(tile({ water: water(42, '2027-01-10') }));
     expect(r.status).toBe('avoid');
-    expect(r.primaryReason).toContain('55°F');
+    expect(r.primaryReason).toContain('42°F');
   });
 
-  it('returns avoid for active bacterial advisory regardless of temp', () => {
-    const r = swimToday({ ...baseSafe, waterTempF: 80, bacterialAdvisoryActive: true });
+  it('January with no reading uses the season band (frigid) → avoid', () => {
+    const r = swimToday(tile({ water: water(null, '2027-01-10') }));
+    expect(r.status).toBe('avoid');
+    expect(r.primaryReason).toMatch(/this time of year/);
+  });
+
+  it('summer with no reading falls through to the gage verdict (no invented cold)', () => {
+    const r = swimToday(tile({ water: water(null) }));
+    expect(r.status).toBe('recommended');
+    expect(r.primaryReason).toMatch(/normal range/);
+  });
+
+  it('returns avoid for an active bacterial advisory regardless of temp', () => {
+    const r = swimToday(tile({ water: water(80), bacterialAdvisoryActive: true }));
     expect(r.status).toBe('avoid');
     expect(r.primaryReason.toLowerCase()).toContain('bacterial');
   });
 
-  it('returns avoid for CSO window regardless of temp', () => {
-    const r = swimToday({ ...baseSafe, waterTempF: 80, csoActiveRecent: true });
+  it('returns avoid for a CSO window regardless of temp', () => {
+    const r = swimToday(tile({ water: water(80), activeCSOAdvisory: true }));
     expect(r.status).toBe('avoid');
     expect(r.primaryReason.toLowerCase()).toContain('sewer');
   });
 
-  it('returns avoid for flood stage regardless of temp', () => {
-    const r = swimToday({ ...baseSafe, waterTempF: 80, floodStage: true });
+  it('returns avoid when the gage is above the swim-deny threshold', () => {
+    const r = swimToday(tile({ water: water(80), gageFt: 9.5 }));
     expect(r.status).toBe('avoid');
-    expect(r.primaryReason.toLowerCase()).toContain('flood');
-  });
-
-  it('returns avoid when gage is above the swim-deny threshold (high water, below flood)', () => {
-    // 9.5 ft: below FLOOD_STAGE_FT (10) so floodStage is false, but well above
-    // the 5.5 ft swim-deny gage — must still be avoid, not recommended, so the
-    // headline agrees with the per-location swim chips and the river panel.
-    const r = swimToday({ ...baseSafe, waterTempF: 80, gageFt: 9.5 });
-    expect(r.status).toBe('avoid');
-    expect(r.primaryReason.toLowerCase()).toContain('high');
     expect(r.primaryReason).toContain('9.5');
   });
 
-  it('still recommends swimming at a safe gage with warm water', () => {
-    const r = swimToday({ ...baseSafe, waterTempF: 78, gageFt: 3.2 });
-    expect(r.status).toBe('recommended');
+  it('elevated gage (swim caution) → wade only, matching the chip', () => {
+    const r = swimToday(tile({ water: water(78), gageFt: 4.8 }));
+    expect(r.status).toBe('wade');
+    expect(r.primaryReason).toMatch(/elevated/);
   });
 
-  it('priority order: flood > high water > bacterial > CSO > cold water', () => {
-    const r = swimToday({
-      waterTempF: 50,
-      bacterialAdvisoryActive: true,
-      csoActiveRecent:            true,
-      floodStage:              true,
-      gageFt:                  12.0,
-    });
+  it('untested water off-season (warm September) caps at wade only', () => {
+    const r = swimToday(tile({ water: water(74, '2026-09-15'), waterQualityUntested: true }));
+    expect(r.status).toBe('wade');
+    expect(r.primaryReason).toMatch(/No bacteria testing/);
+  });
+
+  it('a storm warning → avoid with the storm reason', () => {
+    const r = swimToday(tile({ severeWeather: 'warning' }));
     expect(r.status).toBe('avoid');
-    // Flood stage wins the primary slot; the high-water reason is suppressed
-    // (else-if) so the contributing set stays flood + bacterial + CSO + cold.
-    expect(r.primaryReason.toLowerCase()).toContain('flood');
-    expect(r.contributingReasons).toHaveLength(4);
+    expect(r.primaryReason).toMatch(/Severe weather warning/);
+  });
+
+  it('lists every deny reason, highest precedence first', () => {
+    const r = swimToday(tile({
+      water: water(50, '2026-11-20'),
+      bacterialAdvisoryActive: true,
+      activeCSOAdvisory: true,
+      gageFt: 12.0,
+    }));
+    expect(r.status).toBe('avoid');
+    // Gage deny (flood source) outranks water quality and cold water.
+    expect(r.primaryReason).toContain('12');
+    const all = r.contributingReasons.join(' | ');
+    expect(all).toMatch(/Sewer overflow/);
+    expect(all).toMatch(/Bacterial/);
+    expect(all).toMatch(/50°F/);
+    expect(new Set(r.contributingReasons).size).toBe(r.contributingReasons.length);
   });
 });
 
@@ -1007,11 +1046,44 @@ describe('happinessIndex', () => {
     expect(r.band).toBe('excellent');
   });
 
-  it('cold water (-25 cap)', () => {
-    // Drop water temp WAY off → cap penalty at 25, score = 100 - 25 = 75 = good
+  it('cold water alone caps at -25 — and the headline then points at the trails, not the water', () => {
+    // A warm spring afternoon with 40°F water is still a nice day to be AT
+    // the river (score 75, good) — but never "good for wading".
     const r = happinessIndex({ ...ideal, waterTempF: 40 });
-    expect(r.band).toBe('good');
     expect(r.score).toBe(75);
+    expect(r.band).toBe('good');
+    expect(headlineForRichmondConditions(r.band, 'avoid', 'normal', 'none', { waterBand: 'frigid' }))
+      .toBe(HEADLINES.goodColdWater);
+  });
+
+  it('no water reading in January: the month-default band is penalised, not treated as ideal', () => {
+    expect(happinessIndex({ ...ideal, waterTempF: null, waterBand: 'frigid' }).score).toBe(75);
+    expect(happinessIndex({ ...ideal, waterTempF: null, waterBand: 'cool' }).score).toBe(85);
+    // Summer (no default band) — unknown is not bad.
+    expect(happinessIndex({ ...ideal, waterTempF: null, waterBand: null }).score).toBe(100);
+  });
+
+  it('null feels-like takes no air penalty (no invented 75°F)', () => {
+    expect(happinessIndex({ ...ideal, apparentTempF: null }).score).toBe(100);
+  });
+
+  it('cold feels-like pushes winter days down the bands (the old -45 cap stopped at fair)', () => {
+    const winter = { ...ideal, waterTempF: 42 }; // -25 water
+    // 50°F: -20 air only → 55 fair
+    expect(happinessIndex({ ...winter, apparentTempF: 50 }).band).toBe('fair');
+    // 30°F: -20 air, -15 freezing → 40 fair (headline: "Cold day — bundle up")
+    expect(happinessIndex({ ...winter, apparentTempF: 30 }).score).toBe(40);
+    // 18°F: -20, -25 → 30 poor
+    expect(happinessIndex({ ...winter, apparentTempF: 18 }).band).toBe('poor');
+    // 5°F wind chill: -20, -40 → 15 avoid ("Stay home today")
+    expect(happinessIndex({ ...winter, apparentTempF: 5 }).band).toBe('avoid');
+  });
+
+  it('cold exposure tiers: frost -10, icy -30, severe -60', () => {
+    expect(happinessIndex({ ...ideal, coldTier: 'watch' }).score).toBe(100);
+    expect(happinessIndex({ ...ideal, coldTier: 'frost' }).score).toBe(90);
+    expect(happinessIndex({ ...ideal, coldTier: 'icy' }).score).toBe(70);
+    expect(happinessIndex({ ...ideal, coldTier: 'severe' }).score).toBe(40);
   });
 
   it('very hot apparent temp pushes to fair via wet-bulb caution + apparent off-ideal', () => {
@@ -1076,6 +1148,27 @@ describe('happinessIndex', () => {
     // 100 - 25 - 20 - 60 - 27 - 15 - 30 - 15 → way negative, clamped to 0
     expect(r.score).toBe(0);
     expect(r.band).toBe('avoid');
+  });
+});
+
+describe('happinessAdvisorySeverity', () => {
+  const adv = (headline: string, severity: string, kind = 'general') => ({ kind, severity, headline });
+
+  it('skips winter / cold / frost alerts (scored via the cold tier instead)', () => {
+    expect(happinessAdvisorySeverity([
+      adv('Freeze Warning issued November 3 at 2:10PM EST', 'high'),
+      adv('Winter Storm Warning issued January 5', 'high'),
+      adv('Cold Weather Advisory issued January 20', 'moderate'),
+    ])).toBe('none');
+  });
+
+  it('keeps storm, heat and water-quality severities', () => {
+    expect(happinessAdvisorySeverity([
+      adv('Freeze Warning issued November 3', 'high'),
+      adv('Heat Advisory issued July 20', 'moderate'),
+    ])).toBe('moderate');
+    expect(happinessAdvisorySeverity([adv('Severe Thunderstorm Warning', 'high')])).toBe('high');
+    expect(happinessAdvisorySeverity([adv('E. coli exceedance at Pony Pasture', 'high', 'water_quality')])).toBe('high');
   });
 });
 
@@ -1226,13 +1319,64 @@ describe('headlineForRichmondConditions', () => {
 
   // ── Editorial principle: no directional language anywhere ──────────────
   it('headlines contain no directional/seasonal words ("warming", "cooling")', () => {
-    const bands  = ['excellent', 'good', 'fair', 'poor', 'avoid'] as const;
-    const swims  = ['recommended', 'wade', 'avoid'] as const;
-    const zones  = ['normal', 'caution', 'extreme', 'danger', 'avoid'] as const;
-    for (const b of bands) for (const s of swims) for (const z of zones) {
-      const h = headlineForRichmondConditions(b, s, z).toLowerCase();
-      expect(h, `${b}/${s}/${z} contained directional language`).not.toMatch(/warming|cooling|getting (warmer|cooler)/);
+    for (const h of Object.values(HEADLINES)) {
+      expect(h.toLowerCase(), h).not.toMatch(/warming|cooling|getting (warmer|cooler)/);
     }
+  });
+
+  // ── Cold season (2026-11-03) ───────────────────────────────────────────
+  it('Nov 3 regression: cold water never reads "Solid day" or "good for wading"', () => {
+    for (const band of ['excellent', 'good', 'fair'] as const) {
+      for (const swim of ['wade', 'avoid'] as const) {
+        for (const waterBand of ['cool', 'cold', 'frigid'] as const) {
+          const h = headlineForRichmondConditions(band, swim, 'normal', 'none', { waterBand });
+          expect(h, `${band}/${swim}/${waterBand}`).not.toMatch(/Solid day|good for wading/);
+        }
+      }
+    }
+    expect(headlineForRichmondConditions('good', 'wade', 'normal', 'none', { waterBand: 'cool' }))
+      .toBe(HEADLINES.goodColdWater);
+    expect(headlineForRichmondConditions('excellent', 'wade', 'normal', 'none', { waterBand: 'cool' }))
+      .toBe(HEADLINES.excellentColdWater);
+  });
+
+  it('winter stay-home outranks everything except a storm warning', () => {
+    const severeWinter = { cold: { tier: 'severe' as const, kind: 'winter' as const } };
+    expect(headlineForRichmondConditions('excellent', 'recommended', 'normal', 'none', severeWinter))
+      .toBe(HEADLINES.winterStorm);
+    expect(headlineForRichmondConditions('fair', 'avoid', 'normal', 'watch', severeWinter))
+      .toBe(HEADLINES.winterStorm);
+    expect(headlineForRichmondConditions('fair', 'avoid', 'normal', 'warning', severeWinter))
+      .toBe(HEADLINES.stormWarning);
+    expect(headlineForRichmondConditions('fair', 'avoid', 'normal', 'none', { cold: { tier: 'severe', kind: 'cold' } }))
+      .toBe(HEADLINES.dangerousCold);
+  });
+
+  it('icy → stay away from the river (never storm wording)', () => {
+    const h = headlineForRichmondConditions('good', 'avoid', 'normal', 'none', { cold: { tier: 'icy', kind: 'winter' } });
+    expect(h).toBe(HEADLINES.icy);
+    expect(h).not.toMatch(/shelter|storm/i);
+    expect(headlineForRichmondConditions('good', 'avoid', 'normal', 'none', { cold: { tier: 'icy', kind: 'cold' } }))
+      .toBe(HEADLINES.bitterColdAlert);
+  });
+
+  it('frost and cold air pick cold wording ahead of the band', () => {
+    expect(headlineForRichmondConditions('good', 'avoid', 'normal', 'none', { cold: { tier: 'frost', kind: 'frost' } }))
+      .toBe(HEADLINES.frost);
+    expect(headlineForRichmondConditions('fair', 'avoid', 'normal', 'none', { airZone: 'freezing' }))
+      .toBe(HEADLINES.freezingAir);
+    expect(headlineForRichmondConditions('poor', 'avoid', 'normal', 'none', { airZone: 'bitter' }))
+      .toBe(HEADLINES.bitterAir);
+    expect(headlineForRichmondConditions('good', 'avoid', 'normal', 'none', { airZone: 'chilly', waterBand: 'cold' }))
+      .toBe(HEADLINES.chillyAir);
+    // The "avoid" band still wins over cold-air wording.
+    expect(headlineForRichmondConditions('avoid', 'avoid', 'normal', 'none', { airZone: 'dangerous' }))
+      .toBe(HEADLINES.avoid);
+  });
+
+  it('a winter watch is banner-only — the headline is unchanged', () => {
+    expect(headlineForRichmondConditions('good', 'recommended', 'normal', 'none', { cold: { tier: 'watch', kind: null } }))
+      .toBe(HEADLINES.good);
   });
 });
 
@@ -1306,6 +1450,21 @@ describe('nextHoursOutlook', () => {
     expect(nextHoursOutlook(lowChance).precipitationSummary).toBe('Chance of precipitation');
     expect(nextHoursOutlook(showers).precipitationSummary).toMatch(/rain likely|showers/i);
     expect(nextHoursOutlook(thunder).precipitationSummary).toMatch(/thunder/i);
+  });
+
+  it('winter precipitation: freezing rain, wintry mix and snow are named, not "rain"', () => {
+    const w = (shortForecast: string, precipChancePct = 70) =>
+      [0, 1, 2, 3].map((i) => makeHour(i, { shortForecast, precipChancePct }));
+    expect(nextHoursOutlook(w('Freezing Rain')).precipitationSummary).toBe('Freezing rain — icy surfaces');
+    expect(nextHoursOutlook(w('Chance Freezing Drizzle', 30)).precipitationSummary).toBe('Freezing rain — icy surfaces');
+    expect(nextHoursOutlook(w('Rain And Snow Likely')).precipitationSummary).toBe('Wintry mix likely');
+    expect(nextHoursOutlook(w('Chance Sleet', 30)).precipitationSummary).toBe('Wintry mix possible');
+    expect(nextHoursOutlook(w('Snow Likely')).precipitationSummary).toBe('Snow likely');
+    expect(nextHoursOutlook(w('Chance Snow Showers', 40)).precipitationSummary).toBe('Snow possible');
+    expect(nextHoursOutlook(w('Heavy Snow')).precipitationSummary).toBe('Heavy snow');
+    expect(nextHoursOutlook(w('Flurries', 20)).precipitationSummary).toBe('Flurries possible');
+    // Thunder still wins (thundersnow is a thunderstorm hazard).
+    expect(nextHoursOutlook(w('Thunderstorms And Snow')).precipitationSummary).toBe('Thunderstorms possible');
   });
 
   it('respects the hours parameter (default 4, override possible)', () => {

@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { apparentTemperatureF } from './apparent-temp';
+import { apparentTemperatureF, parseNwsWindMph } from './apparent-temp';
 
 describe('apparentTemperatureF — heat index regime', () => {
   // Reference values from direct Rothfusz computation. NWS chart at
@@ -99,5 +99,33 @@ describe('apparentTemperatureF — middle regime (no adjustment)', () => {
 
   it('warm low-humidity afternoon: 85°F, 25% RH → returns 85°F (below heat-index RH gate)', () => {
     expect(apparentTemperatureF(85, 25, 0)).toBe(85);
+  });
+});
+
+describe('apparentTemperatureF — missing inputs', () => {
+  it('computes wind chill with null humidity (the old caller skipped it)', () => {
+    // NWS chart: 30°F + 10 mph ≈ 21°F — humidity plays no part in wind chill.
+    expect(apparentTemperatureF(30, null, 10)).toBeCloseTo(21, 0);
+  });
+
+  it('skips heat index (returns ambient) when humidity is null', () => {
+    expect(apparentTemperatureF(95, null, 5)).toBe(95);
+  });
+
+  it('skips wind chill (returns ambient) when wind is null', () => {
+    expect(apparentTemperatureF(20, 60, null)).toBe(20);
+  });
+});
+
+describe('parseNwsWindMph', () => {
+  it('parses a single speed', () => {
+    expect(parseNwsWindMph('10 mph')).toBe(10);
+  });
+  it('takes the upper bound of a range', () => {
+    expect(parseNwsWindMph('5 to 15 mph')).toBe(15);
+  });
+  it('returns null for missing or unparseable input', () => {
+    expect(parseNwsWindMph(undefined)).toBeNull();
+    expect(parseNwsWindMph('calm')).toBeNull();
   });
 });

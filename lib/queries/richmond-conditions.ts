@@ -24,12 +24,16 @@ import type { MetroRiverState } from './river-segment';
 import {
   swimToday,
   happinessIndex,
+  happinessAdvisorySeverity,
   nextHoursOutlook,
   headlineForRichmondConditions,
-  severeWeatherStatus,
   type HourlyForecast,
 } from '@/lib/safety/rules';
-import { apparentTemperatureF } from '@/lib/utils/apparent-temp';
+import { coldAirZone } from '@/lib/safety/cold-season';
+import { hasCurrentWaterQuality, waterQualityState } from '@/lib/safety/water-quality-season';
+import { activityContextFor, buildMetroVerdictContext } from './verdict-context';
+import type { AgeBucket } from '@/lib/url-state';
+import { apparentTemperatureF, parseNwsWindMph } from '@/lib/utils/apparent-temp';
 import { wetBulbF, heatStressZone, type HeatStressZone } from '@/lib/utils/wet-bulb';
 import { etHourKeyFromDate, etHourKeyFromIso, pickHourByKey } from '@/lib/utils/et-hours';
 import type { RichmondConditionsData } from '@/components/richmond/RichmondConditionsSection';
@@ -49,21 +53,21 @@ interface NwsPeriod {
   startTime:     string;
   temperature:   number;
   shortForecast: string;
+  windSpeed?:    string;
   probabilityOfPrecipitation?: { value: number | null };
 }
-
-/** Flood-stage gage value (ft) per NWS published threshold for 02037500. */
-const FLOOD_STAGE_FT = 10;
 
 /**
  * Reads the latest NWS+Open-Meteo snapshot, builds the rules-engine inputs,
  * and runs the four deterministic rules to produce the section's full data
  * slice. Caller passes `metroState` (already fetched for the river panel)
- * to avoid a redundant USGS round-trip.
+ * to avoid a redundant USGS round-trip, and the youngest-age bucket — the
+ * swim tile is the swim/wade verdict for that age (cold water × age).
  */
 export async function getRichmondConditionsData(
   date: string,
   metroState: MetroRiverState,
+  ageBucket: AgeBucket,
 ): Promise<RichmondConditionsData> {
   const supabase = await createServerClient('anon');
 
@@ -94,17 +98,22 @@ export async function getRichmondConditionsData(
     .or(`effective_to.is.null,effective_to.gte.${new Date().toISOString()}`);
   const advisories = advisoriesRows ?? [];
 
-  // Deterministic severe-weather gate (NWS watches/warnings) — drives the
-  // headline override below so a cheerful headline never shows under a watch.
-  const severeWeather = severeWeatherStatus(advisories);
+  // Shared verdict context: water band (reading, else month default), the
+  // storm/heat gate and the winter/cold gate — the same one the location
+  // cards and chips use, so the tile and the chips can't disagree.
+  const upriver = metroState.upriver;
+  const metroCtx = buildMetroVerdictContext({
+    date,
+    waterTempF: upriver.waterTempF,
+    advisories,
+  });
+  const severeWeather = metroCtx.severe;
 
   const bacterialAdvisoryActive = advisories.some(
     (a) => a.kind === 'water_quality',
   );
-  const SEVERITY_ORDER = ['extreme', 'high', 'moderate', 'low'] as const;
-  type Severity = (typeof SEVERITY_ORDER)[number];
-  const maxSeverity: Severity | 'none' =
-    SEVERITY_ORDER.find((s) => advisories.some((a) => a.severity === s)) ?? 'none';
+  // Winter/cold/frost alerts are scored through the cold tier instead.
+  const maxSeverity = happinessAdvisorySeverity(advisories);
 
   // ── 3. Closures at top river locations ────────────────────────────────────
   // Curated subset — these are the marquee family destinations whose status
@@ -143,7 +152,6 @@ export async function getRichmondConditionsData(
   // hour instead. See lib/utils/et-hours.ts for the full bug writeup
   // (fixed 2026-06-09; previously surfaced "feels like 62°F / UV 0" on a
   // summer afternoon because it was reading the overnight low).
-  const upriver = metroState.upriver;
   const nowHourKey = etHourKeyFromDate(new Date());
   const currentHour = pickHourByKey(omHours, nowHourKey);
   // ambientF falls back to NWS periods[0] (correctly anchored to the current
@@ -151,14 +159,16 @@ export async function getRichmondConditionsData(
   // hour is absent — e.g. a stale snapshot whose hours are all a prior day.
   const ambientF  = currentHour?.ambientF ?? periods[0]?.temperature ?? null;
   const humidity  = currentHour?.humidityPct ?? null;
-  const windMph   = currentHour?.windMph ?? 0;
+  // Wind falls back to the NWS hourly windSpeed — wind chill needs only wind,
+  // so a missing Open-Meteo hour must not silently drop it.
+  const windMph   = currentHour?.windMph ?? parseNwsWindMph(periods[0]?.windSpeed) ?? null;
   const uvNow     = currentHour?.uv ?? null;
 
-  // Falls back to ambient when we lack humidity/wind — better than NaN.
+  // Null when there's no air temperature at all: the tile shows "—" and the
+  // score takes no air penalty. (A former 75°F fallback made a missing
+  // January reading look like a perfect day.)
   const apparentTempF =
-    ambientF !== null && humidity !== null
-      ? apparentTemperatureF(ambientF, humidity, windMph ?? 0)
-      : ambientF ?? 75; // last-ditch fallback so the score still computes
+    ambientF !== null ? apparentTemperatureF(ambientF, humidity, windMph) : null;
   const wetBulbValueF =
     ambientF !== null && humidity !== null ? wetBulbF(ambientF, humidity) : (ambientF ?? 70) - 5;
   const heatZone: HeatStressZone = heatStressZone(wetBulbValueF);
@@ -172,8 +182,8 @@ export async function getRichmondConditionsData(
   const omByHourKey = new Map(omHours.map((h) => [etHourKeyFromIso(h.time), h]));
   const hourly: HourlyForecast[] = periods.slice(0, 4).map((p) => {
     const om = omByHourKey.get(etHourKeyFromIso(p.startTime));
-    const hH = om?.humidityPct ?? humidity ?? 50;
-    const hW = om?.windMph ?? windMph ?? 0;
+    const hH = om?.humidityPct ?? humidity;
+    const hW = om?.windMph ?? parseNwsWindMph(p.windSpeed) ?? windMph;
     return {
       startTimeIso:    p.startTime,
       ambientF:        p.temperature,
@@ -192,30 +202,7 @@ export async function getRichmondConditionsData(
     v: h.apparentF,
   }));
 
-  // ── 6. Run the rules engine ───────────────────────────────────────────────
-  const waterTempF  = upriver.waterTempF;
-  const floodStage  = (upriver.gageFt ?? 0) >= FLOOD_STAGE_FT;
-  const swim = swimToday({
-    waterTempF,
-    bacterialAdvisoryActive,
-    csoActiveRecent,
-    floodStage,
-    gageFt: upriver.gageFt,
-  });
-
-  const happiness = happinessIndex({
-    waterTempF,
-    apparentTempF,
-    wetBulbF: wetBulbValueF,
-    precip4hChance: outlook.precipitationChance,
-    uv: uvNow ?? 5,                  // 5 = moderate fallback when null
-    advisorySeverity: maxSeverity,
-    closuresAtTopLocations,
-  });
-
-  const headline = headlineForRichmondConditions(happiness.band, swim.status, heatZone, severeWeather.tier);
-
-  // ── 7. Water quality status — quick read from existing helper data ────────
+  // ── 6. Water quality status — quick read from existing helper data ────────
   // For sub-goal 90 we surface only the deterministic "safe / caution / null"
   // signal from the most recent water_quality_readings row if present. The
   // detailed JRA panel on /locations/[slug] already shows the full reading.
@@ -225,19 +212,51 @@ export async function getRichmondConditionsData(
     .order('collected_at', { ascending: false })
     .limit(1)
     .maybeSingle();
+  const latestWqDays = wqRow?.collected_at
+    ? Math.floor((Date.now() - new Date(wqRow.collected_at).getTime()) / 86_400_000)
+    : null;
+  const wqState = waterQualityState(latestWqDays === null ? null : { daysOld: latestWqDays }, date);
   let waterQualityStatus: 'safe' | 'caution' | null = null;
-  if (wqRow) {
-    const ageDays = wqRow.collected_at
-      ? Math.floor(
-          (Date.now() - new Date(wqRow.collected_at).getTime()) / 86_400_000,
-        )
-      : 999;
-    if (ageDays <= 14) {
-      const ecoli = wqRow.ecoli_cfu_per_100ml ?? 0;
-      const ent   = wqRow.enterococci_cfu_per_100ml ?? 0;
-      waterQualityStatus = ecoli >= 235 || ent >= 104 ? 'caution' : 'safe';
-    }
+  if (wqRow && hasCurrentWaterQuality(wqState)) {
+    const ecoli = wqRow.ecoli_cfu_per_100ml ?? 0;
+    const ent   = wqRow.enterococci_cfu_per_100ml ?? 0;
+    waterQualityStatus = ecoli >= 235 || ent >= 104 ? 'caution' : 'safe';
   }
+
+  // ── 7. Run the rules engine ───────────────────────────────────────────────
+  // The swim tile is the metro swim + wade verdict at this age: Westham gage,
+  // water band, CSO, bacteria (untested off-season), storm and cold gates.
+  const waterTempF = upriver.waterTempF;
+  const swim = swimToday(
+    activityContextFor(metroCtx, {
+      ageBucket,
+      gageFt:                 upriver.gageFt,
+      locationSlug:           '',
+      activitySlugs:          ['swim', 'wade'],
+      activeCSOAdvisory:      csoActiveRecent,
+      hasCurrentWaterQuality: hasCurrentWaterQuality(wqState),
+      bacterialAdvisoryActive,
+    }),
+  );
+
+  const happiness = happinessIndex({
+    waterTempF,
+    waterBand:      metroCtx.water.band,
+    apparentTempF,
+    wetBulbF:       wetBulbValueF,
+    precip4hChance: outlook.precipitationChance,
+    uv:             uvNow ?? 5,                  // 5 = moderate fallback when null
+    advisorySeverity: maxSeverity,
+    closuresAtTopLocations,
+    coldTier:       metroCtx.cold.tier,
+  });
+
+  const coldZone = coldAirZone(apparentTempF);
+  const headline = headlineForRichmondConditions(
+    happiness.band, swim.status, heatZone, severeWeather.tier,
+    { cold: metroCtx.cold, waterBand: metroCtx.water.band, airZone: coldZone },
+  );
+
 
   return {
     headline,
@@ -245,6 +264,7 @@ export async function getRichmondConditionsData(
     happiness,
     apparentTempF,
     heatZone,
+    coldZone,
     outlook,
     waterTempF,
     waterQualityStatus,
