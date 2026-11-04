@@ -228,5 +228,73 @@
         { "name": "avoid",     "min_score":  0, "label": "Stay home today"             }
       ]
     }
+  },
+
+  "coldSeason": {
+    "_comment": "Cold-season safety model — docs/cold-season-plan.md. Water bands per the National Center for Cold Water Safety (coldwatersafety.org/water-temperature-safety-guide): below 70°F treat with caution; 60–70 dangerous (breath control degrades); 50–60 'immediately life-threatening' (maximum cold shock); below 50 the same. For immersion only WATER temperature matters (the Center rejects the air+water '120 rule'). Children cool faster in water (GSSI SSE #51). Matrix cells are the cold-water CEILING per activity × band × age class; warm water (≥ warmMinF) imposes no cold restriction. Validated by zod at load (lib/safety/cold-season.ts); tests enforce exhaustiveness + monotonicity (colder or younger is never less strict).",
+    "waterBands": { "warmMinF": 70, "coolMinF": 60, "coldMinF": 50 },
+    "bandLabels": {
+      "warm":   "warm",
+      "cool":   "cold (cold-shock risk)",
+      "cold":   "very cold",
+      "frigid": "dangerously cold"
+    },
+    "_monthDefaultComment": "Fallback band when no water-temperature reading exists (USGS often drops water temp in winter). Months absent from the map have no default (warm-season unknown stays unrestricted).",
+    "monthDefaultBand": { "1": "frigid", "2": "frigid", "3": "frigid", "4": "cold", "5": "cool", "10": "cool", "11": "cold", "12": "frigid" },
+    "ageClasses": { "0-2": "young", "3-5": "young", "6-9": "child", "10-13": "preteen", "14+": "teen", "none": "adult" },
+    "matrix": {
+      "swim": {
+        "cool":   { "young": "deny", "child": "deny", "preteen": "deny", "teen": "caution", "adult": "caution" },
+        "cold":   { "young": "deny", "child": "deny", "preteen": "deny", "teen": "deny",    "adult": "deny" },
+        "frigid": { "young": "deny", "child": "deny", "preteen": "deny", "teen": "deny",    "adult": "deny" }
+      },
+      "snorkeling": {
+        "cool":   { "young": "deny", "child": "deny", "preteen": "deny", "teen": "caution", "adult": "caution" },
+        "cold":   { "young": "deny", "child": "deny", "preteen": "deny", "teen": "deny",    "adult": "deny" },
+        "frigid": { "young": "deny", "child": "deny", "preteen": "deny", "teen": "deny",    "adult": "deny" }
+      },
+      "tubing": {
+        "cool":   { "young": "deny", "child": "deny", "preteen": "deny", "teen": "deny", "adult": "deny" },
+        "cold":   { "young": "deny", "child": "deny", "preteen": "deny", "teen": "deny", "adult": "deny" },
+        "frigid": { "young": "deny", "child": "deny", "preteen": "deny", "teen": "deny", "adult": "deny" }
+      },
+      "wade": {
+        "cool":   { "young": "caution", "child": "safe", "preteen": "safe",    "teen": "safe",    "adult": "safe" },
+        "cold":   { "young": "deny",    "child": "deny", "preteen": "caution", "teen": "caution", "adult": "caution" },
+        "frigid": { "young": "deny",    "child": "deny", "preteen": "deny",    "teen": "deny",    "adult": "deny" }
+      },
+      "kayak": {
+        "cool":   { "young": "caution", "child": "caution", "preteen": "caution", "teen": "caution", "adult": "caution" },
+        "cold":   { "young": "deny",    "child": "deny",    "preteen": "deny",    "teen": "caution", "adult": "caution" },
+        "frigid": { "young": "deny",    "child": "deny",    "preteen": "deny",    "teen": "deny",    "adult": "caution" }
+      },
+      "rock-hop": {
+        "cool":   { "young": "safe",    "child": "safe",    "preteen": "safe",    "teen": "safe",    "adult": "safe" },
+        "cold":   { "young": "caution", "child": "caution", "preteen": "caution", "teen": "caution", "adult": "caution" },
+        "frigid": { "young": "deny",    "child": "deny",    "preteen": "deny",    "teen": "deny",    "adult": "deny" }
+      },
+      "fishing": {
+        "cool":   { "young": "safe",    "child": "safe",    "preteen": "safe",    "teen": "safe",    "adult": "safe" },
+        "cold":   { "young": "caution", "child": "safe",    "preteen": "safe",    "teen": "safe",    "adult": "safe" },
+        "frigid": { "young": "caution", "child": "caution", "preteen": "caution", "teen": "caution", "adult": "caution" }
+      }
+    },
+    "happiness": {
+      "_comment": "Cold-side penalties on top of the capped apparent-temp deviation (richmondConditions.happinessIndex). Only the largest applicable apparent penalty applies. Tier penalties come from coldExposureStatus.",
+      "coldApparentPenalties": [
+        { "atOrBelowF": 10, "penalty": 40 },
+        { "atOrBelowF": 20, "penalty": 25 },
+        { "atOrBelowF": 32, "penalty": 15 }
+      ],
+      "tierPenalty": { "frost": 10, "icy": 30, "severe": 60 }
+    },
+    "exposure": {
+      "_comment": "Near-river exposure tiers (Phase 2 consumes the day summary; Phase 1 reaches these tiers from NWS winter/cold/frost alerts only). Paved walks stay usable with care when river-edge areas are 'stay away'.",
+      "chillyFeelsF":    45,
+      "freezingF":       32,
+      "bitterFeelsF":    20,
+      "dangerousFeelsF": 10,
+      "pavedLocations": ["canal-walk", "manchester-floodwall-walk", "virginia-capital-trail"]
+    }
   }
 }
