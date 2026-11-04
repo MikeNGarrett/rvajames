@@ -22,6 +22,7 @@ import { samplingSeason } from '@/lib/safety/water-quality-season';
 import { advisoryAppliesTo } from '@/lib/safety/alerts';
 import { advisoryCoversDate, type AdvisoryWindow } from '@/lib/safety/advisory-window';
 import { weatherDayFor, type WeatherDaySummary } from '@/lib/safety/weather-days';
+import { rain48hFor, type RainHour } from '@/lib/safety/rainfall';
 
 export interface MetroVerdictContext {
   date:   string;
@@ -32,6 +33,12 @@ export interface MetroVerdictContext {
   day:    WeatherDaySummary | null;
   /** True outside the Memorial Day → Labor Day bacteria-sampling season. */
   offSeason: boolean;
+  /**
+   * Measured rain (inches) inside this date's 48 h post-rain window — feeds the
+   * bacteria hold on every verdict (chips, cards, swim tile, metro AI). See
+   * rain48hFor for how forecast days are windowed.
+   */
+  rain48hIn: number;
 }
 
 /**
@@ -40,12 +47,16 @@ export interface MetroVerdictContext {
  *   silently drop the cold-water gate.
  * @param advisories already narrowed to the date (advisoriesForDate).
  * @param weatherDays the stored daily summaries; the date's entry is used.
+ * @param rainHours the stored measured rain hours (#51); omit/[] = no rain known.
+ * @param now injectable clock for tests; defaults to the current instant.
  */
 export function buildMetroVerdictContext(args: {
   date: string;
   waterTempF: number | null;
   advisories: SevereWeatherAdvisoryInput[];
   weatherDays?: WeatherDaySummary[];
+  rainHours?: RainHour[];
+  now?: Date;
 }): MetroVerdictContext {
   const day = weatherDayFor(args.weatherDays ?? [], args.date);
   return {
@@ -55,6 +66,7 @@ export function buildMetroVerdictContext(args: {
     cold:      coldExposureStatus(args.advisories, day),
     day,
     offSeason: !samplingSeason(args.date).inSeason,
+    rain48hIn: rain48hFor(args.rainHours ?? [], args.date, args.now ?? new Date()),
   };
 }
 
@@ -89,7 +101,7 @@ export function activityContextFor(
     gageFt:            opts.gageFt,
     water:             metro.water,
     ageBucket:         opts.ageBucket,
-    rain48hIn:         0, // TODO(#51): source measured precip
+    rain48hIn:         metro.rain48hIn,
     activeCSOAdvisory: opts.activeCSOAdvisory,
     bacterialAdvisoryActive: opts.bacterialAdvisoryActive ?? false,
     waterQualityUntested: metro.offSeason && !(opts.hasCurrentWaterQuality ?? false),

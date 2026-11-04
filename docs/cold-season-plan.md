@@ -333,5 +333,17 @@ AI). Decisions made while building:
 - **DST bug, live now.** `richmondUtcOffset` (`lib/utils/date-tz.ts`, duplicated in `cso-emnet.ts`) treats DST as running Mar 14–Nov 7. 2026 DST ended Nov 1, so Nov 2–7 are off by an hour for advisory date filters and upstream-CSO windows. This is a small fix, recommended first and separately.
 - NWS Update/Cancel messages leave stale advisory rows until `expires`.
 - wade, tubing, and fishing still lack gage and CSO gates (only the cold gate after this plan).
-- `rain48hIn` is hardcoded to 0 (backlog #51). Matters more off-season, when rain is the main bacteria signal left.
+- ~~`rain48hIn` is hardcoded to 0 (backlog #51).~~ **Done** (see "Measured rain → post-rain hold (#51)" below). Matters more off-season, when rain is the main bacteria signal left.
 - JRA ingest pulls the full 2,000-record history daily year-round and reports every row as written; could short-circuit Dec–Apr.
+
+## Measured rain → post-rain hold (#51)
+
+`rain48hIn` was hardcoded 0 in `verdict-context.ts` and `metro-summary.ts`. It now comes from measured rainfall.
+
+- **Source:** Open-Meteo hourly `precipitation` (inches), added to the request the hourly NWS cron already makes, with `past_days=2`. No new cron, no migration. Verified against the live API (2026-11-04): hours stamped ≤ now are modelled-observed (e.g. 2.21" on 2026-09-12T17:00); the same array also carries forecast hours (a ~3.7" storm on Nov 6), so "observed" means "stamped ≤ now", never "the whole array". The value stamped H is the total for the hour *ending* at H. It is rain + showers + snow water-equivalent (conservative for a runoff hold; winter water contact is already cold-gated).
+- **Stored on the `nws_hourly` snapshot** beside `daily_summary`: `payload.rain_48h_in` (total at fetch time, `null` = precipitation missing, `0` = dry) and `payload.rain_hourly` (`[{time:'YYYY-MM-DDTHH:00', inches}]`, hours that had rain only, last 48 h). `past_days=2` prepends 48 h to every array, so the ingest re-anchors the stored hourly list and the daily summary to today's midnight (unchanged shape).
+- **DST:** with `timezone=America/New_York` the array is a wall-clock label grid — 192 entries for 8 days that include the 25-hour fall-back day, no repeated 01:00. "The last 48 entries" is therefore not 48 real hours. Windows are computed on ET hour keys (`etHourKeyFromDate`, `lib/safety/rainfall.ts`), tested across both DST changes.
+- **Read:** `getStoredWeather()` (`lib/queries/weather-days.ts`) → `buildMetroVerdictContext({ rainHours })` → `MetroVerdictContext.rain48hIn` → `activityContextFor` (chips, location cards' activity list, swim tile), `combinedLocationStatus` (`metro.precip48hIn`, card "Recent rain" caution at swim spots) and the metro AI input.
+- **Forecast days:** the window is the 48 h ending at *noon of that day*, counting only rain that has actually been measured. Tomorrow keeps most of today's hold, and it ages out by day +2/+3. Neither "carry today's total forward" (keeps a hold the water no longer has) nor "0" (waves families in the morning after a downpour). **Forecast rain is deliberately not counted**: 2–3-day QPF is too uncertain for a hard deny. A "rain expected" note is a possible follow-up.
+- **Missing data:** no snapshot / no `rain_hourly` → 0" (the pre-#51 behaviour), not a hold.
+- **AI cache:** metro hash = verdict signature (flips at the 0.5" trigger) + quantized `rain48hIn`; location hash = verdict signature of the deterministic activities + location status. Both tested to change when the hold flips.

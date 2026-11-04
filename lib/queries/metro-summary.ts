@@ -19,7 +19,7 @@ import { csoAdvisoryStatus, rapidsClass } from '@/lib/safety/rules';
 import { mergeAiNotes } from '@/lib/ai/verdict-override';
 import { metroWaterQualityStatus } from '@/lib/safety/water-quality-season';
 import { advisoriesForDate, buildMetroVerdictContext } from './verdict-context';
-import { getWeatherDays } from './weather-days';
+import { getStoredWeather } from './weather-days';
 import { getAllLatestWaterQualityReadings } from './water-quality';
 
 export type { MetroSummary };
@@ -38,7 +38,7 @@ export async function getMetroSummary(
   const now = new Date();
 
   // Fetch supporting data in parallel
-  const [metroState, advisoriesResult, nwsSnap, activeStatuses, csoState, wqBySlug, weatherDays] = await Promise.all([
+  const [metroState, advisoriesResult, nwsSnap, activeStatuses, csoState, wqBySlug, storedWeather] = await Promise.all([
     getMetroRiverState(),
     supabase
       .from('advisories')
@@ -57,7 +57,7 @@ export async function getMetroSummary(
     // from the cso_outfalls.current_overflow=true live signal.
     computeCsoState(date),
     getAllLatestWaterQualityReadings(),
-    getWeatherDays(),
+    getStoredWeather(),
   ]);
 
   // Only alerts covering this date (NWS rows carry their onset).
@@ -71,7 +71,8 @@ export async function getMetroSummary(
     date,
     waterTempF: metroState.upriver.waterTempF,
     advisories,
-    weatherDays,
+    weatherDays: storedWeather.weatherDays,
+    rainHours:   storedWeather.rainHours,
   });
   const severeWeather = ctx.severe;
 
@@ -144,7 +145,7 @@ export async function getMetroSummary(
     mode,
     forecastConfidence,
     daysOut,
-    rain48hIn:             0,           // TODO: wire actual precip when NWS provides it
+    rain48hIn:             ctx.rain48hIn, // measured, same value the chips use (#51)
     activeCSOAdvisory,
     activeClosures,
     cso,

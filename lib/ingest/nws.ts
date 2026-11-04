@@ -8,6 +8,8 @@ import {
   summarizeWeatherDays,
   type WeatherDaySummary,
 } from '@/lib/safety/weather-days';
+import { observedRainHours, totalRainIn, type RainHour } from '@/lib/safety/rainfall';
+import { formatRichmondDate } from '@/lib/utils/date-tz';
 
 const NWS_HEADERS = { 'User-Agent': USER_AGENT, Accept: 'application/json' };
 
@@ -58,7 +60,7 @@ const nwsAlertsUrl = (lat: number, lon: number) =>
 const OPEN_METEO_HOURLY_URL =
   'https://api.open-meteo.com/v1/forecast' +
   '?latitude=37.54&longitude=-77.43' +
-  '&hourly=uv_index,relative_humidity_2m,wind_speed_10m,precipitation_probability,temperature_2m' +
+  '&hourly=uv_index,relative_humidity_2m,wind_speed_10m,precipitation_probability,temperature_2m,precipitation' +
   // Cold-season Phase 2: daily lows/highs, feels-like range, snowfall and the
   // day's weather code for today + 3 days (the app's date window). Same
   // request, a few hundred bytes — far lighter than the NWS gridpoint feed.
@@ -67,7 +69,11 @@ const OPEN_METEO_HOURLY_URL =
   '&wind_speed_unit=mph' +
   '&precipitation_unit=inch' +
   '&timezone=America/New_York' +
-  '&forecast_days=4';
+  '&forecast_days=4' +
+  // Measured rain for the post-rain bacteria hold (backlog #51): two days of
+  // hourly `precipitation` BEFORE today. Every array in the response now starts
+  // 48 h earlier, so the consumers below re-anchor to today's midnight.
+  '&past_days=2';
 
 const HourlyPeriodSchema = z.object({
   number: z.number(),
@@ -100,6 +106,9 @@ const OpenMeteoHourlySchema = z.object({
     wind_speed_10m:             z.array(z.number().nullable()),
     precipitation_probability:  z.array(z.number().nullable()),
     temperature_2m:             z.array(z.number().nullable()),
+    // Optional: a missing precipitation array must cost us the rain hold only,
+    // never the UV / wind / humidity data the rest of the app reads.
+    precipitation:              z.array(z.number().nullable()).optional(),
   }),
 });
 
@@ -113,10 +122,55 @@ export interface OpenMeteoHour {
   ambientF:    number | null;   // cross-check vs NWS temperature
 }
 
-interface OpenMeteoResult {
+export interface OpenMeteoResult {
   hourly: OpenMeteoHour[];
   /** Per-day summary (America/New_York days); [] when the daily block is missing. */
   daily:  WeatherDaySummary[];
+  /** Measured hourly rain over the 48 h before now; [] when precipitation is missing. */
+  rainHours: RainHour[];
+  /** Total of rainHours; null when the precipitation array was absent (unknown ≠ 0). */
+  rain48hIn: number | null;
+}
+
+/**
+ * Parse an Open-Meteo response into the stored shapes. Pure (the clock is
+ * injected) so the past_days re-anchoring and the rain extraction are testable
+ * against a fixture. Returns null when the response fails the schema.
+ */
+export function buildOpenMeteoResult(json: unknown, now: Date): OpenMeteoResult | null {
+  const parsed = OpenMeteoHourlySchema.safeParse(json);
+  if (!parsed.success) {
+    console.warn('[nws] Open-Meteo response failed schema parse; skipping supplemental data');
+    return null;
+  }
+  const h = parsed.data.hourly;
+  // past_days=2 prepends 48 h to every array. The stored hourly list and the
+  // daily summary have always begun at today's ET midnight — keep that, so
+  // nothing downstream sees yesterday's hours. (Open-Meteo's array is a
+  // wall-clock label grid, so "today" is found by label, not by index math.)
+  const today = formatRichmondDate(now);
+  const start = Math.max(0, h.time.findIndex((t) => t.startsWith(today)));
+  // Zip parallel arrays into a single records list, slice to the
+  // same 24h horizon as the NWS hourly forecast.
+  const hourly = h.time.slice(start, start + 24).map((t, j) => {
+    const i = start + j;
+    return {
+      time:        t,
+      uv:          h.uv_index[i]                   ?? null,
+      humidityPct: h.relative_humidity_2m[i]       ?? null,
+      windMph:     h.wind_speed_10m[i]             ?? null,
+      precipPct:   h.precipitation_probability[i]  ?? null,
+      ambientF:    h.temperature_2m[i]             ?? null,
+    };
+  });
+  const daily = parsed.data.daily
+    ? summarizeWeatherDays(parsed.data.daily).filter((d) => d.date >= today)
+    : [];
+  if (!parsed.data.daily) console.warn('[nws] Open-Meteo response had no daily block; day summary omitted');
+  // Observed hours only (stamped ≤ now); the same array also carries forecast rain.
+  const rainHours = h.precipitation ? observedRainHours(h.time, h.precipitation, now) : [];
+  if (!h.precipitation) console.warn('[nws] Open-Meteo response had no precipitation; rain hold unavailable');
+  return { hourly, daily, rainHours, rain48hIn: h.precipitation ? totalRainIn(rainHours) : null };
 }
 
 /**
@@ -134,26 +188,7 @@ async function fetchOpenMeteoHourly(): Promise<OpenMeteoResult | null> {
       console.warn(`[nws] Open-Meteo fetch returned ${resp.status}; skipping supplemental data`);
       return null;
     }
-    const json   = await resp.json();
-    const parsed = OpenMeteoHourlySchema.safeParse(json);
-    if (!parsed.success) {
-      console.warn('[nws] Open-Meteo response failed schema parse; skipping supplemental data');
-      return null;
-    }
-    const h = parsed.data.hourly;
-    // Zip parallel arrays into a single records list, slice to the
-    // same 24h horizon as the NWS hourly forecast.
-    const hourly = h.time.slice(0, 24).map((t, i) => ({
-      time:        t,
-      uv:          h.uv_index[i]                   ?? null,
-      humidityPct: h.relative_humidity_2m[i]       ?? null,
-      windMph:     h.wind_speed_10m[i]             ?? null,
-      precipPct:   h.precipitation_probability[i]  ?? null,
-      ambientF:    h.temperature_2m[i]             ?? null,
-    }));
-    const daily = parsed.data.daily ? summarizeWeatherDays(parsed.data.daily) : [];
-    if (!parsed.data.daily) console.warn('[nws] Open-Meteo response had no daily block; day summary omitted');
-    return { hourly, daily };
+    return buildOpenMeteoResult(await resp.json(), new Date());
   } catch (err) {
     console.warn(`[nws] Open-Meteo fetch threw; skipping supplemental data: ${String(err)}`);
     return null;
@@ -248,6 +283,11 @@ export async function runNwsIngestion(): Promise<RunResult> {
             periods: next24,
             open_meteo_hourly: openMeteo?.hourly ?? null,
             daily_summary: openMeteo?.daily ?? [],
+            // Measured rain (backlog #51): the 48 h total ending at fetch time
+            // plus the hours behind it, so a forecast day can window to its own
+            // noon (lib/safety/rainfall.ts rain48hFor). null / [] = unknown.
+            rain_48h_in: openMeteo?.rain48hIn ?? null,
+            rain_hourly: openMeteo?.rainHours ?? [],
           } as unknown as Json,
           air_temp_f: airTempF,
           precip_in: precipPct !== null ? precipPct / 100 : null,
@@ -328,6 +368,7 @@ export async function runNwsIngestion(): Promise<RunResult> {
       }
     }
   }
+  console.info(`[nws] measured rain, last 48 h: ${openMeteo?.rain48hIn ?? 'unavailable'} in`);
   console.info(
     `[nws] active alerts: ${seenAlertIds.size} unique across ${NWS_ALERT_POINTS.length} points, ${alertsWritten} upserted`,
   );

@@ -17,7 +17,7 @@ import {
   advisoriesForDate,
   bacterialAdvisoryAt,
 } from './verdict-context';
-import { getWeatherDays } from './weather-days';
+import { getStoredWeather } from './weather-days';
 import { isImmersionActivity } from '@/lib/safety/cold-season';
 import {
   hasCurrentWaterQuality,
@@ -423,7 +423,7 @@ async function getObservedTodayData(
   // Kick off water quality fetch in parallel (it uses its own service client)
   const wqPromise = getAllLatestWaterQualityReadings();
 
-  const [{ data: locations }, { data: advisories }, metroState, statusMap, wqReadings, cso, weatherDays] = await Promise.all([
+  const [{ data: locations }, { data: advisories }, metroState, statusMap, wqReadings, cso, storedWeather] = await Promise.all([
     supabase
       .from('locations')
       .select('id, slug, name, tags, lng')
@@ -439,7 +439,7 @@ async function getObservedTodayData(
     getActiveStatusMap(now),
     wqPromise,
     computeCsoState(date),
-    getWeatherDays(),
+    getStoredWeather(),
   ]);
 
   if (!locations?.length) {
@@ -489,7 +489,7 @@ async function getObservedTodayData(
   // location below (sharing one context builder with the location page and
   // the metro AI so the three can't drift).
   const metroCtx = buildMetroVerdictContext({
-    date, waterTempF: upriverWaterTempF, advisories: advisoriesForRules, weatherDays,
+    date, waterTempF: upriverWaterTempF, advisories: advisoriesForRules, ...storedWeather,
   });
 
   const summarized: LocationSummary[] = locations.map((loc) => {
@@ -505,7 +505,7 @@ async function getObservedTodayData(
     const wqState = waterQualityState(wqReading ? { daysOld: wqReading.daysOld } : null, date);
 
     const combined = combinedLocationStatus({
-      metro:         { gageFt: upriverGageFt },
+      metro:         { gageFt: upriverGageFt, precip48hIn: metroCtx.rain48hIn },
       advisories:    advisoriesForRules,
       locationId:    loc.id,
       locationSlug:  loc.slug,
@@ -578,7 +578,7 @@ async function getForecastTodayData(
   const supabase = await createServerClient('anon');
   const now = new Date();
 
-  const [{ data: locations }, { data: advisories }, forecast, statusMap, cso, metroState, weatherDays] = await Promise.all([
+  const [{ data: locations }, { data: advisories }, forecast, statusMap, cso, metroState, storedWeather] = await Promise.all([
     supabase
       .from('locations')
       .select('id, slug, name, tags, lng')
@@ -598,7 +598,7 @@ async function getForecastTodayData(
     // Latest observed water temp — carried forward as the forecast-day proxy
     // for the cold-water gate (AHPS publishes no water temperature).
     getMetroRiverState(),
-    getWeatherDays(),
+    getStoredWeather(),
   ]);
 
   const forecastConfidence = computeConfidence(date, todayIso);
@@ -650,7 +650,7 @@ async function getForecastTodayData(
     date,
     waterTempF: metroState.upriver.waterTempF,
     advisories: advisoriesForRules,
-    weatherDays,
+    ...storedWeather,
   });
 
   const summarized: LocationSummary[] = locations.map((loc) => {
@@ -664,7 +664,7 @@ async function getForecastTodayData(
     const activitySlugs = locationActivities.map((la) => la.activity.slug);
 
     const combined = combinedLocationStatus({
-      metro:         { gageFt: upriverGageFt },
+      metro:         { gageFt: upriverGageFt, precip48hIn: metroCtx.rain48hIn },
       advisories:    advisoriesForRules,
       locationId:    loc.id,
       locationSlug:  loc.slug,

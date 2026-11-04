@@ -537,13 +537,25 @@ describe('combinedLocationStatus', () => {
     expect(result.status).toBe('safe');
   });
 
-  it('returns caution after significant rainfall', () => {
+  it('returns caution after significant rainfall at a swim spot', () => {
     const result = legacy(
       { gageFt: 3.0, precip48hIn: 0.8 },
       noAdvisories,
       'texas-beach',
+      null, null, ['swimming'],
     );
     expect(result.status).toBe('caution');
+    expect(result.label).toBe('Recent rain');
+    expect(result.reason).toMatch(/0\.8" recent rain/);
+  });
+
+  it('a hike-only location has no swim hold after rain (#51)', () => {
+    const result = legacy(
+      { gageFt: 3.0, precip48hIn: 0.8 },
+      noAdvisories,
+      'belle-isle',
+    );
+    expect(result.status).toBe('safe');
   });
 
   // ── Operational status overrides (sub-goal 43) ─────────────────────────────

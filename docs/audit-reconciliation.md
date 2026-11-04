@@ -595,7 +595,7 @@ FOLLOW-UP  AI summary ignores incoming thunderstorm / precip risk — SAFETY-REL
            original scope below: the forward-looking "Next 4h" precip/thunderstorm
            OUTLOOK with NO active alert (forecast says "Thunderstorms possible
            80%" but NWS hasn't issued a watch) is still not threaded into the AI,
-           and rain48hIn at metro-summary.ts:114 is still hardcoded 0. Do FIX
+           and rain48hIn at metro-summary.ts:114 is still hardcoded 0 [WIRED 2026-11-04 — measured Open-Meteo rain, see docs/cold-season-plan.md "Measured rain → post-rain hold (#51)"]. Do FIX
            DIRECTION #1 + #4 below; #2/#3 are effectively done via the alert gate.
 
            User-reported 2026-06-09. The deterministic "Next 4h" tile surfaces
