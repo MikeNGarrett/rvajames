@@ -12,6 +12,8 @@ interface ActivityResult {
   slug: string;
   status: 'safe' | 'caution' | 'deny';
   note: string;
+  /** Display name from the activities table; falls back to ACTIVITY_NAMES. */
+  name?: string;
 }
 
 const statusStyles = {
@@ -44,9 +46,9 @@ export function ActivityMatrix({ activities }: { activities: ActivityResult[] })
               </span>
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-medium text-text">
-                  {ACTIVITY_NAMES[act.slug] ?? act.slug}
+                  {act.name ?? ACTIVITY_NAMES[act.slug] ?? act.slug}
                 </p>
-                <p className="text-xs text-text-muted leading-snug">{act.note}</p>
+                {act.note && <p className="text-xs text-text-muted leading-snug">{act.note}</p>}
               </div>
             </li>
           );

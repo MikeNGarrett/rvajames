@@ -535,3 +535,60 @@ describe('computeLocationHashForTest — sensor quantization (SEC-3)', () => {
     expect(h1).toBe(h2);
   });
 });
+
+// ─── Cold season (2026-11-03) ────────────────────────────────────────────────
+
+describe('buildUserMessage — deterministic verdicts + cold blocks', () => {
+  const cold: InterpretLocationInput = {
+    ...baseInput,
+    date: '2026-11-03',
+    waterTempF: 60.3,
+    deterministicActivities: [
+      { slug: 'swim', status: 'deny', baseReason: 'Water 60°F — too cold for kids to swim (cold-shock risk)' },
+      { slug: 'hike', status: 'safe', baseReason: 'All riverside trails open' },
+    ],
+    deterministicStatus: { status: 'caution', reason: 'Water 60°F — cold-shock risk; swimming limited by age' },
+    water: { band: 'cool', source: 'reading' },
+  };
+
+  it('lists the deterministic statuses for the AI to copy', () => {
+    const msg = buildUserMessage(cold);
+    expect(msg).toContain('deterministic_location_status: caution');
+    expect(msg).toContain('{ slug: "swim", status: "deny", baseReason: "Water 60°F — too cold for kids to swim (cold-shock risk)" }');
+  });
+
+  it('maps a closed location to Schema A "danger"', () => {
+    const msg = buildUserMessage({ ...cold, deterministicStatus: { status: 'closed', reason: 'Closed' } });
+    expect(msg).toContain('deterministic_location_status: danger');
+  });
+
+  it('emits the water band line (observed)', () => {
+    expect(buildUserMessage(cold)).toContain('Water band: cool (measured) — describe the water as "cold (cold-shock risk)"');
+  });
+
+  it('an icy day gets the WINTER / COLD block with stay-away wording, no storm directive', () => {
+    const msg = buildUserMessage({ ...cold, cold: { tier: 'icy', message: 'Snow or ice today.' } });
+    expect(msg).toContain('--- WINTER / COLD (deterministic safety gate, tier: icy) ---');
+    expect(msg).toMatch(/stay away from rocks, riverbanks, unpaved trails/);
+    expect(msg).not.toContain('SEVERE WEATHER');
+  });
+});
+
+describe('computeLocationHashForTest — cold-season keys', () => {
+  const base: InterpretLocationInput = {
+    ...baseInput,
+    deterministicActivities: [{ slug: 'swim', status: 'caution', baseReason: 'x' }],
+  };
+
+  it('changes when a deterministic status changes', () => {
+    expect(computeLocationHashForTest(base)).not.toBe(computeLocationHashForTest({
+      ...base, deterministicActivities: [{ slug: 'swim', status: 'deny', baseReason: 'x' }],
+    }));
+  });
+
+  it('changes with the water band and the cold tier', () => {
+    const h = computeLocationHashForTest(base);
+    expect(computeLocationHashForTest({ ...base, water: { band: 'cold', source: 'reading' } })).not.toBe(h);
+    expect(computeLocationHashForTest({ ...base, cold: { tier: 'frost', message: 'x' } })).not.toBe(h);
+  });
+});

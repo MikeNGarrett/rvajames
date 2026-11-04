@@ -347,3 +347,63 @@ describe('MetroSummaryWriteSchema — location_slug constraint (SEC-4)', () => {
     expect(MetroSummarySchema.safeParse(evil).success).toBe(false);
   });
 });
+
+// ─── Cold season (2026-11-03) ────────────────────────────────────────────────
+
+describe('buildMetroUserMessage — cold season', () => {
+  const nov3 = {
+    ...baseMetroInput,
+    date: '2026-11-03',
+    metroState: {
+      ...metroState,
+      upriver: { ...metroState.upriver, waterTempF: 60.3 },
+    } as MetroSummaryInput['metroState'],
+  };
+
+  it('Nov 3 at ages 6–9: swim baseline is deny, with the cold reason', () => {
+    const msg = buildMetroUserMessage(nov3);
+    expect(msg).toMatch(/slug: "swimming", status: "deny", baseReason: "Water 60°F — too cold for kids to swim/);
+    expect(msg).toContain('Water band: cool');
+    expect(msg).toContain('"cold (cold-shock risk)"');
+  });
+
+  it('forecast mode carries the band words, never the number', () => {
+    const msg = buildMetroUserMessage({ ...nov3, mode: 'forecast', forecastConfidence: 'high', daysOut: 1 });
+    expect(msg).toContain('band words only, never a number');
+    expect(msg).not.toContain('Westham water temp');
+  });
+
+  it('a freeze warning gets the WINTER / COLD block, never the storm directive', () => {
+    const msg = buildMetroUserMessage({
+      ...nov3,
+      severeWeather: { tier: 'none', message: '' },
+      cold: { tier: 'frost', message: 'Freezing temperatures — rocks, bridges and boardwalks stay slick until they warm up.' },
+    });
+    expect(msg).toContain('--- WINTER / COLD (deterministic safety gate, tier: frost) ---');
+    expect(msg).not.toContain('SEVERE WEATHER');
+    expect(msg).not.toMatch(/seek shelter now/);
+  });
+
+  it('off-season with nothing current: says testing is off, cites no numbers', () => {
+    const msg = buildMetroUserMessage({ ...nov3, waterQualityUntested: true });
+    expect(msg).toContain('Bacteria testing: OFF-SEASON');
+  });
+
+  it('cache key: 59.4°F and 60.3°F share the 2°F temp bucket but not the band → different keys', () => {
+    const at = (t: number) => computeMetroHashForTest({
+      ...nov3,
+      metroState: { ...metroState, upriver: { ...metroState.upriver, waterTempF: t } } as MetroSummaryInput['metroState'],
+    });
+    expect(at(59.4)).not.toBe(at(60.3));
+  });
+
+  it('cache key changes with the cold tier', () => {
+    const base = computeMetroHashForTest(nov3);
+    const frost = computeMetroHashForTest({ ...nov3, cold: { tier: 'frost', message: 'x' } });
+    expect(frost).not.toBe(base);
+  });
+
+  it('cache key changes with the age bucket via the verdicts, too', () => {
+    expect(computeMetroHashForTest(nov3)).not.toBe(computeMetroHashForTest({ ...nov3, ageBucket: 'none' }));
+  });
+});

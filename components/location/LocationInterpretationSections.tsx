@@ -30,6 +30,8 @@ import { ActivityMatrix } from './ActivityMatrix';
 import { PrepChecklist } from '@/components/trip/PrepChecklist';
 import { useLocationInterpretation } from './LocationInterpretationProvider';
 import type { DateMode } from '@/lib/queries/date-range';
+import type { LocationActivityVerdict } from '@/lib/safety/location-activities';
+import { mergeAiNotes } from '@/lib/ai/verdict-override';
 
 interface SummaryProps {
   mode:               DateMode;
@@ -174,24 +176,29 @@ function renderSummary(
 }
 
 /**
- * Activity allow/caution/deny matrix. Reads context; hides itself until
- * data arrives. Stays in place during stale-while-revalidate using prior
- * data so the page doesn't reflow on filter change.
+ * Activity allow/caution/deny matrix. Rendered from the server-computed
+ * deterministic verdicts, so it's in the initial HTML (no pop-in, no AI
+ * dependency) and its statuses always match the homepage chips. When the
+ * AI interpretation arrives its notes replace the engine's terse reasons —
+ * but only where the AI agreed on the status.
  */
-export function LocationActivityMatrix() {
+export function LocationActivityMatrix({
+  deterministic,
+}: {
+  deterministic: LocationActivityVerdict[];
+}) {
   const { data, prior } = useLocationInterpretation();
   const source = data ?? prior;
-  if (!source?.activities?.length) return null;
+  if (!deterministic.length) return null;
+  const merged = mergeAiNotes(
+    deterministic.map((a) => ({ slug: a.slug, status: a.status, note: a.note })),
+    source?.activities,
+  );
+  const nameBySlug = new Map(deterministic.map((a) => [a.slug, a.name]));
   return (
     <div className="mb-4">
       <ActivityMatrix
-        activities={
-          source.activities as {
-            slug:   string;
-            status: 'safe' | 'caution' | 'deny';
-            note:   string;
-          }[]
-        }
+        activities={merged.map((a) => ({ ...a, name: nameBySlug.get(a.slug) }))}
       />
     </div>
   );

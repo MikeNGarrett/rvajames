@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import { formatSeasonDate } from '@/lib/safety/water-quality-season';
+import type { ColdTier } from '@/lib/safety/rules';
+import type { WaterBand } from '@/lib/safety/cold-season';
+import { coldGateLines, waterBandLines } from './cold-blocks';
 
 // ─── Output schema (zod mirrors the JSON schema in system-prompt.ts) ─────────
 
@@ -97,6 +100,19 @@ export interface InterpretLocationInput {
   severeWeather?: { tier: 'none' | 'heat' | 'watch' | 'warning'; message: string };
   availableActivitySlugs: string[];
   /**
+   * Deterministic per-activity verdicts (age-filtered, rules engine). The AI
+   * copies slug + status verbatim and writes the note; the serve-time
+   * override replaces any status that differs. Optional so older fixtures
+   * still type-check; location.ts always sets it.
+   */
+  deterministicActivities?: { slug: string; status: 'safe' | 'caution' | 'deny'; baseReason: string }[];
+  /** Deterministic location card status + reason. */
+  deterministicStatus?: { status: 'safe' | 'caution' | 'danger' | 'closed'; reason: string };
+  /** Winter / cold / frost gate (coldExposureStatus). */
+  cold?: { tier: ColdTier; message: string };
+  /** Resolved water band (reading, else month default). */
+  water?: { band: WaterBand | null; source: 'reading' | 'season' | 'none' };
+  /**
    * James River Watch bacterial data for this location's mapped station(s).
    * null = no JRA station mapping (gauge slugs, pipeline-trail).
    * Non-null with primaryStation=null = station mapped but no recent reading.
@@ -125,6 +141,11 @@ export interface InterpretLocationInput {
 
 function pluralDays(n: number): string {
   return `${n} day${n !== 1 ? 's' : ''}`;
+}
+
+/** Schema A has no "closed" — an operational closure reads as danger. */
+function schemaAStatus(s: 'safe' | 'caution' | 'danger' | 'closed'): 'safe' | 'caution' | 'danger' {
+  return s === 'closed' ? 'danger' : s;
 }
 
 export function buildUserMessage(input: InterpretLocationInput): string {
@@ -158,11 +179,13 @@ export function buildUserMessage(input: InterpretLocationInput): string {
           '',
         ]
       : []),
+    ...coldGateLines(input.cold),
     conditionsHeader,
     `Gage height: ${input.gageFt !== null ? `${input.gageFt} ft` : 'unavailable'}`,
     `Discharge: ${input.dischargeCfs !== null ? `${input.dischargeCfs} cfs` : 'unavailable'}`,
     // Water temperature is absent from AHPS forecast payloads; only emit for observed mode.
     ...(isForecast ? [] : [`Water temp: ${input.waterTempF !== null ? `${input.waterTempF}°F` : 'unavailable'}`]),
+    ...waterBandLines(input.water, isForecast),
     `Air temp: ${input.airTempF !== null ? `${input.airTempF}°F` : 'unavailable'}`,
     `Precipitation last 24h: ${input.precip24hIn !== null ? `${input.precip24hIn} in` : 'unavailable'}`,
     // Data age only meaningful for observed (live snapshot); forecast data has no age.
@@ -175,6 +198,19 @@ export function buildUserMessage(input: InterpretLocationInput): string {
     '',
     '--- Activities available at this location ---',
     input.availableActivitySlugs.join(', '),
+    ...(input.deterministicActivities
+      ? [
+          '',
+          '--- Deterministic verdicts (copy statuses verbatim; write notes in your own words) ---',
+          ...(input.deterministicStatus
+            ? [`deterministic_location_status: ${schemaAStatus(input.deterministicStatus.status)}  (reason: ${input.deterministicStatus.reason})`]
+            : []),
+          'deterministic_activities:',
+          ...input.deterministicActivities.map(
+            (a) => `  { slug: "${a.slug}", status: "${a.status}", baseReason: "${a.baseReason}" }`,
+          ),
+        ]
+      : []),
   ];
 
   // ── Water quality block ────────────────────────────────────────────────────

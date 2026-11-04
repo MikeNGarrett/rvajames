@@ -20,11 +20,14 @@ import {
 } from './prompts/interpret-location';
 import {
   buildMetroUserMessage,
+  metroActivityBaseline,
   MetroSummaryWriteSchema,
   PROMPT_VERSION,
   type MetroSummaryInput,
   type MetroSummary,
 } from './prompts/summarize-metro';
+import { aiAgreesWith, verdictSignature } from './verdict-override';
+import { resolveWater } from '@/lib/safety/cold-season';
 import { createServerClient } from '@/lib/supabase/server';
 import { getAiDailyCostCeilingUsd } from '@/lib/env';
 
@@ -91,8 +94,22 @@ const QUANT = {
 } as const;
 
 // SEC-3(b): bump to orphan every cached row keyed under a previous hashing
-// scheme. 'q1' = first quantized generation (2026-06-10).
-const HASH_VERSION = 'q1' as const;
+// scheme. 'q1' = first quantized generation (2026-06-10). 'q2' (2026-11-03):
+// cold-season model — keys add the system-prompt hash, the deterministic
+// verdict signature, the cold tier and the water band.
+const HASH_VERSION = 'q2' as const;
+
+/**
+ * Hash of the system prompt text. In every cache key so editing the prompt
+ * (or thresholds.json, which renders into it) regenerates automatically —
+ * previously a prompt edit kept serving narratives written under the old one.
+ */
+const SYSTEM_PROMPT_HASH = computeHash(SYSTEM_PROMPT).slice(0, 16);
+
+// Stale-while-revalidate guard: a fallback row must be recent AND have been
+// written under the same statuses as today's deterministic verdicts.
+const STALE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const STALE_CANDIDATES = 5;
 
 /** @internal Exported for hash-stability tests only. */
 export function computeLocationHashForTest(input: InterpretLocationInput): string {
@@ -102,6 +119,14 @@ export function computeLocationHashForTest(input: InterpretLocationInput): strin
 function computeLocationHash(input: InterpretLocationInput): string {
   return computeHash(JSON.stringify({
     hashVersion: HASH_VERSION,
+    systemPrompt: SYSTEM_PROMPT_HASH,
+    // The narrative must agree with the statuses it was written under; the
+    // 2°F temp quantization alone put 59.4°F and 60.3°F in one key.
+    verdicts: verdictSignature(input.deterministicActivities ?? []),
+    locationStatus: input.deterministicStatus?.status ?? null,
+    severeTier: input.severeWeather?.tier ?? 'none',
+    coldTier: input.cold?.tier ?? 'none',
+    waterBand: input.water?.band ?? null,
     date: input.date,
     // mode + daysOut distinguish a Saturday forecast generated on Thursday from
     // a Saturday observation generated on Saturday — same date, different prompts.
@@ -133,6 +158,12 @@ function computeMetroHash(input: MetroSummaryInput): string {
   return computeHash(JSON.stringify({
     promptVersion: PROMPT_VERSION,        // bump orphans all pre-b2 cached rows
     hashVersion: HASH_VERSION,
+    systemPrompt: SYSTEM_PROMPT_HASH,
+    verdicts: verdictSignature(metroActivityBaseline(input)),
+    severeTier: input.severeWeather?.tier ?? 'none',
+    coldTier: input.cold?.tier ?? 'none',
+    waterBand: resolveWater(input.metroState.upriver.waterTempF ?? null, input.date).band,
+    waterQualityUntested: input.waterQualityUntested ?? false,
     date: input.date,
     // mode + daysOut ensure a Saturday forecast (generated Thursday) never collides
     // with a Saturday observation (generated Saturday).
@@ -347,47 +378,61 @@ async function readLocationCache(
   }
 }
 
-/** Stale-while-revalidate read: most recent prior row for this location+age. */
+/**
+ * Stale-while-revalidate read: the most recent prior row for this
+ * location+age written within the last 7 days under the SAME activity
+ * statuses as today. Without the guard a summer narrative ("great swimming
+ * day") could be served in November whenever generation failed.
+ */
 async function readLocationStale(
   supabase: ServiceClient,
   locationId: string,
   ageBucket: AgeBucket,
+  expected: { slug: string; status: string }[],
 ): Promise<GetOrGenerateLocationResult | null> {
-  const { data: stale } = await supabase
+  const { data: rows } = await supabase
     .from('ai_interpretations')
     .select('body_md, tokens_in, tokens_out, cost_usd, model')
     .eq('location_id', locationId)
     .eq('age_bucket', ageBucket)
+    .gte('created_at', new Date(Date.now() - STALE_MAX_AGE_MS).toISOString())
     .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (!stale) return null;
-  try {
-    return {
-      kind: 'location',
-      interpretation: InterpretationSchema.parse(parseJson(stale.body_md)),
-      source: 'stale',
-      tokensIn: stale.tokens_in,
-      tokensOut: stale.tokens_out,
-      costUsd: stale.cost_usd,
-      cacheCreated: 0,
-      cacheRead: 0,
-      model: stale.model,
-    };
-  } catch {
-    // Stale row has legacy format — return null and let the next request regenerate.
-    return null;
+    .limit(STALE_CANDIDATES);
+  for (const stale of rows ?? []) {
+    try {
+      const interpretation = InterpretationSchema.parse(parseJson(stale.body_md));
+      if (!aiAgreesWith(expected, interpretation.activities)) continue;
+      return {
+        kind: 'location',
+        interpretation,
+        source: 'stale',
+        tokensIn: stale.tokens_in,
+        tokensOut: stale.tokens_out,
+        costUsd: stale.cost_usd,
+        cacheCreated: 0,
+        cacheRead: 0,
+        model: stale.model,
+      };
+    } catch {
+      // Legacy format — skip it.
+    }
   }
+  return null;
 }
 
+/**
+ * @param escalate use the escalated model — callers set this only for a storm
+ *   watch/warning or a winter stay-home day (not for any high-severity row:
+ *   every Freeze Warning and bacteria exceedance used to escalate).
+ */
 export async function getOrGenerate(
   input: InterpretLocationInput,
   locationId: string,
-  hasHighSeverityAdvisory: boolean,
+  escalate: boolean,
 ): Promise<GetOrGenerateLocationResult | null> {
   const supabase = await createServerClient('service');
   const promptHash = computeLocationHash(input);
-  const model = hasHighSeverityAdvisory ? MODELS.escalated : MODELS.default;
+  const model = escalate ? MODELS.escalated : MODELS.default;
 
   // ── 1. Cache hit ─────────────────────────────────────────────────────────
   const cached = await readLocationCache(supabase, input, locationId, promptHash);
@@ -399,7 +444,9 @@ export async function getOrGenerate(
     tryAcquire: () => acquireGenerationLock(supabase, promptHash),
     release: () => releaseGenerationLock(supabase, promptHash),
     readCache: () => readLocationCache(supabase, input, locationId, promptHash),
-    readStale: () => readLocationStale(supabase, locationId, input.ageBucket),
+    readStale: () => readLocationStale(
+      supabase, locationId, input.ageBucket, input.deterministicActivities ?? [],
+    ),
     generate: () => generateLocation(supabase, input, locationId, promptHash, model),
   });
 }
@@ -522,28 +569,38 @@ async function readMetroCache(
   return exact ? metroRowToResult(exact, 'cache') : null;
 }
 
-/** Stale-while-revalidate read: most recent prior row for this age bucket. */
+/**
+ * Stale-while-revalidate read: the most recent row for this age bucket from
+ * the last 7 days whose river-wide statuses match today's baseline (see
+ * readLocationStale for why).
+ */
 async function readMetroStale(
   supabase: ServiceClient,
   ageBucket: AgeBucket,
+  expected: { slug: string; status: string }[],
 ): Promise<GetOrGenerateMetroResult | null> {
-  const { data: stale } = await supabase
+  const { data: rows } = await supabase
     .from('metro_summaries')
     .select(METRO_ROW_COLUMNS)
     .eq('age_bucket', ageBucket)
+    .gte('created_at', new Date(Date.now() - STALE_MAX_AGE_MS).toISOString())
     .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  return stale ? metroRowToResult(stale, 'stale') : null;
+    .limit(STALE_CANDIDATES);
+  for (const row of rows ?? []) {
+    const result = metroRowToResult(row, 'stale');
+    if (aiAgreesWith(expected, result.summary.activities)) return result;
+  }
+  return null;
 }
 
+/** @param escalate see getOrGenerate. */
 export async function getOrGenerateMetro(
   input: MetroSummaryInput,
-  hasHighSeverityAdvisory: boolean,
+  escalate: boolean,
 ): Promise<GetOrGenerateMetroResult | null> {
   const supabase = await createServerClient('service');
   const promptHash = computeMetroHash(input);
-  const model = hasHighSeverityAdvisory ? MODELS.escalated : MODELS.default;
+  const model = escalate ? MODELS.escalated : MODELS.default;
 
   // ── 1. Cache hit ─────────────────────────────────────────────────────────
   const cached = await readMetroCache(supabase, input, promptHash);
@@ -555,7 +612,7 @@ export async function getOrGenerateMetro(
     tryAcquire: () => acquireGenerationLock(supabase, promptHash),
     release: () => releaseGenerationLock(supabase, promptHash),
     readCache: () => readMetroCache(supabase, input, promptHash),
-    readStale: () => readMetroStale(supabase, input.ageBucket),
+    readStale: () => readMetroStale(supabase, input.ageBucket, metroActivityBaseline(input)),
     generate: () => generateMetro(supabase, input, promptHash, model),
   });
 }

@@ -26,3 +26,23 @@ describe('LocationInterpretationSummary', () => {
     expect(html).toContain('aria-label="Loading interpretation"');
   });
 });
+
+describe('LocationActivityMatrix — server-rendered from deterministic verdicts', () => {
+  it('renders before any AI data arrives (initial HTML, no pop-in)', async () => {
+    const { LocationActivityMatrix } = await import('./LocationInterpretationSections');
+    const html = renderToStaticMarkup(
+      <LocationInterpretationProvider slug="pony-pasture" date="2026-11-03" ageBucket="6-9">
+        <LocationActivityMatrix
+          deterministic={[
+            { slug: 'swim', name: 'Swimming', status: 'deny', note: 'Water 60°F — too cold for kids to swim (cold-shock risk)' },
+            { slug: 'wade', name: 'Wading',   status: 'safe', note: 'Water 60°F — keep wading brief and stay dry above the knees' },
+          ]}
+        />
+      </LocationInterpretationProvider>,
+    );
+    expect(html).toContain('Swimming');
+    expect(html).toContain('aria-label="deny"');
+    expect(html).toContain('too cold for kids to swim');
+    expect(html).toContain('Wading');
+  });
+});

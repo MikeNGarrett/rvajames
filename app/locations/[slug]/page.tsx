@@ -256,7 +256,7 @@ export default async function LocationPage({ params, searchParams }: Props) {
             />
           )}
 
-          <LocationActivityMatrix />
+          <LocationActivityMatrix deterministic={location.deterministicActivities} />
 
           <LocationPrepChecklist
             storageKey={`prep-${slug}-${dateStr}-${ageBucket}`}

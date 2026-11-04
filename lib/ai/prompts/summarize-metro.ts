@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { coldGateLines, waterBandLines } from './cold-blocks';
 import type { AgeBucket } from '@/lib/url-state';
 import type { MetroRiverState } from '@/lib/queries/river-segment';
 import {
@@ -91,7 +92,9 @@ export type MetroSummary = z.infer<typeof MetroSummarySchema>;
 // b2 → b3 (2026-06-02): added richmond_microcopy field for the new
 // Richmond Conditions section. Migration 0015 adds the nullable column.
 
-export const PROMPT_VERSION = 'b4' as const;
+// b4 → b5 (2026-11-03): cold-season model — water band × age verdicts, the
+// WINTER / COLD gate, off-season bacteria; statuses enforced at serve time.
+export const PROMPT_VERSION = 'b5' as const;
 
 // ─── Input / user message builder ────────────────────────────────────────────
 
@@ -206,6 +209,7 @@ export function buildMetroUserMessage(input: MetroSummaryInput): string {
           '',
         ]
       : []),
+    ...coldGateLines(input.cold),
     '--- Metro river state ---',
     `Westham upriver gauge (02037500) — gage height (arbitrary datum): ${
       upriver.gageFt !== null ? `${upriver.gageFt} ft` : 'unavailable'
@@ -218,6 +222,7 @@ export function buildMetroUserMessage(input: MetroSummaryInput): string {
       ? []
       : [`Westham water temp: ${upriver.waterTempF !== null ? `${upriver.waterTempF}°F` : 'unavailable'}`]
     ),
+    ...waterBandLines(resolveWater(upriver.waterTempF ?? null, input.date), isForecast),
     `City Locks tidal station (02037705) — water surface elev. above NAVD 1988: ${
       downriver.gageFt !== null ? `${downriver.gageFt} ft NAVD` : 'unavailable'
     }`,
@@ -231,6 +236,9 @@ export function buildMetroUserMessage(input: MetroSummaryInput): string {
     `Air temperature: ${input.airTempF !== null ? `${input.airTempF}°F` : 'unavailable'}`,
     `Rain last 48h: ${rain48hIn > 0 ? `${rain48hIn.toFixed(2)}"` : 'none reported'}`,
     `Active CSO overflow advisory: ${input.activeCSOAdvisory ? 'YES' : 'no'}`,
+    ...(input.waterQualityUntested
+      ? ['Bacteria testing: OFF-SEASON (Memorial Day–Labor Day only) — no current results; do not cite any numbers. After rain or an overflow, assume bacteria are elevated.']
+      : []),
     '',
     '--- Active advisories ---',
     input.activeAdvisoryHeadlines.length
@@ -288,7 +296,7 @@ export function buildMetroUserMessage(input: MetroSummaryInput): string {
   lines.push(
     '',
     'Produce a metro-level river summary for Richmond families planning a James River visit today.',
-    'Respond with a single JSON object matching SCHEMA B (prompt version b3) in the system prompt.',
+    `Respond with a single JSON object matching SCHEMA B (prompt version ${PROMPT_VERSION}) in the system prompt.`,
     'The activities[] array must have EXACTLY 4 entries (same order as the baseline above).',
     `Copy rapids_class: "${classResult.class}" verbatim. Do not derive your own class.`,
     'Include richmond_microcopy: 1–2 sentences (20–180 chars total) of plain-language',

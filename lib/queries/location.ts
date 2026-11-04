@@ -19,6 +19,7 @@ import {
 } from '@/lib/safety/water-quality-season';
 import { getLatestWaterQualityReading, getLatestReadingByStationCode, type WaterQualityReading } from './water-quality';
 import { getStationConfig } from '@/lib/data/station-mapping';
+import { mergeAiNotes } from '@/lib/ai/verdict-override';
 import { resolveDateMode } from './date-range';
 import { getUpstreamCsoForLocation, type UpstreamCsoSignal } from '@/lib/safety/upstream-cso';
 import thresholds from '@/lib/safety/thresholds.json';
@@ -348,11 +349,11 @@ export async function getLocationDetail(
   let interpretation: LocationDetail['interpretation'] = null;
 
   if (!opts.skipInterpretation) {
-    const hasHighSeverity = activeAdvisories.some(
-      (a) => a.severity === 'high' || a.severity === 'extreme',
-    );
-
-    const activitySlugs = activities.map((a) => a.slug);
+    // Escalated model only for a storm watch/warning or a winter stay-home
+    // day — not every high-severity row (Freeze Warnings, bacteria hits).
+    const escalate =
+      metroCtx.severe.tier === 'warning' || metroCtx.severe.tier === 'watch'
+      || metroCtx.cold.tier === 'severe';
 
     const interpretInput: InterpretLocationInput = {
       date,
@@ -374,7 +375,15 @@ export async function getLocationDetail(
       // Deterministic severe-weather gate — directs the AI to suppress activity
       // recommendations under an active NWS watch/warning.
       severeWeather: metroCtx.severe,
-      availableActivitySlugs: activitySlugs,
+      cold: { tier: metroCtx.cold.tier, message: metroCtx.cold.message },
+      water: { band: metroCtx.water.band, source: metroCtx.water.source },
+      // The age-filtered deterministic list — the AI writes notes for exactly
+      // these and copies their statuses (enforced again below).
+      availableActivitySlugs: deterministicActivities.map((a) => a.slug),
+      deterministicActivities: deterministicActivities.map((a) => ({
+        slug: a.slug, status: a.status, baseReason: a.note,
+      })),
+      deterministicStatus: { status: deterministicStatus.status, reason: deterministicStatus.reason },
       waterQuality: waterQualityInput,
       bacteriaSeason: (() => {
         const season = samplingSeason(date);
@@ -388,14 +397,20 @@ export async function getLocationDetail(
         : null,
     };
 
-    const genResult = await getOrGenerate(interpretInput, loc.id, hasHighSeverity);
+    const genResult = await getOrGenerate(interpretInput, loc.id, escalate);
 
     if (genResult) {
+      // Serve-time override (fresh, cached and stale rows alike): statuses
+      // come from the rules engine; an AI note survives only where the AI
+      // agreed on the status.
       interpretation = {
-        status: genResult.interpretation.status,
+        status: deterministicStatus.status === 'closed' ? 'danger' : deterministicStatus.status,
         headline: genResult.interpretation.headline,
         body_md: genResult.interpretation.body_md,
-        activities: genResult.interpretation.activities,
+        activities: mergeAiNotes(
+          deterministicActivities.map((a) => ({ slug: a.slug, status: a.status, note: a.note })),
+          genResult.interpretation.activities,
+        ),
         prep_items: genResult.interpretation.prep_items,
         attribution: genResult.interpretation.attribution,
       };

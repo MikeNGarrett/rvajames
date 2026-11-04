@@ -10,8 +10,16 @@ import { getActiveStatuses } from './location-status';
 import { resolveDateMode } from './date-range';
 import { computeCsoState } from './today';
 import type { AgeBucket } from '@/lib/url-state';
-import type { MetroSummary } from '@/lib/ai/prompts/summarize-metro';
-import { csoAdvisoryStatus, severeWeatherStatus } from '@/lib/safety/rules';
+import {
+  metroActivityBaseline,
+  type MetroSummary,
+  type MetroSummaryInput,
+} from '@/lib/ai/prompts/summarize-metro';
+import { csoAdvisoryStatus, rapidsClass } from '@/lib/safety/rules';
+import { mergeAiNotes } from '@/lib/ai/verdict-override';
+import { metroWaterQualityStatus } from '@/lib/safety/water-quality-season';
+import { buildMetroVerdictContext } from './verdict-context';
+import { getAllLatestWaterQualityReadings } from './water-quality';
 
 export type { MetroSummary };
 
@@ -29,7 +37,7 @@ export async function getMetroSummary(
   const now = new Date();
 
   // Fetch supporting data in parallel
-  const [metroState, advisoriesResult, nwsSnap, activeStatuses, csoState] = await Promise.all([
+  const [metroState, advisoriesResult, nwsSnap, activeStatuses, csoState, wqBySlug] = await Promise.all([
     getMetroRiverState(),
     supabase
       .from('advisories')
@@ -47,20 +55,34 @@ export async function getMetroSummary(
     // Don't derive these counts from the advisories list above — that diverges
     // from the cso_outfalls.current_overflow=true live signal.
     computeCsoState(date),
+    getAllLatestWaterQualityReadings(),
   ]);
 
   const advisories = advisoriesResult.data ?? [];
   const metroAdvisories = advisories.filter((a) => a.location_ids.length === 0);
   const activeHeadlines = metroAdvisories.map((a) => a.headline);
 
-  // Deterministic severe-weather gate (NWS watches/warnings). Passed to the AI
-  // so it suppresses activity recommendations and leads with the safety
-  // message instead of contradicting the banner.
-  const severeWeather = severeWeatherStatus(advisories);
+  // Same verdict context as the homepage: storm/heat gate, winter/cold gate,
+  // water band. Passed to the AI so it never contradicts the banners.
+  const ctx = buildMetroVerdictContext({
+    date,
+    waterTempF: metroState.upriver.waterTempF,
+    advisories,
+  });
+  const severeWeather = ctx.severe;
 
-  const hasHighSeverity = advisories.some(
-    (a) => a.severity === 'high' || a.severity === 'extreme',
-  );
+  // Off-season with no current sample anywhere on the mapped stations.
+  const waterQualityUntested = metroWaterQualityStatus(
+    Object.values(wqBySlug).map((r) => ({
+      daysOld: r.daysOld, ecoli: r.ecoliCfuPer100ml, entero: r.enterococciCfuPer100ml,
+    })),
+    date,
+  ).status === 'untested';
+
+  // Escalated model only for a storm watch/warning or a winter stay-home day
+  // — not every high-severity row (a Freeze Warning or a bacteria hit).
+  const escalate =
+    severeWeather.tier === 'warning' || severeWeather.tier === 'watch' || ctx.cold.tier === 'severe';
 
   const activeCSOAdvisory =
     csoAdvisoryStatus(metroAdvisories.map((a) => ({ kind: a.severity }))) === 'danger' ||
@@ -106,25 +128,46 @@ export async function getMetroSummary(
 
   const { mode, daysOut, forecastConfidence } = resolveDateMode(date);
 
-  const result = await getOrGenerateMetro(
-    {
-      date,
-      ageBucket,
-      metroState,
-      activeAdvisoryHeadlines: activeHeadlines,
-      severeWeather:         { tier: severeWeather.tier, message: severeWeather.message },
-      airTempF:              nwsSnap.data?.air_temp_f ?? null,
-      mode,
-      forecastConfidence,
-      daysOut,
-      rain48hIn:             0,           // TODO: wire actual precip when NWS provides it
-      activeCSOAdvisory,
-      activeClosures,
-      cso,
-    },
-    hasHighSeverity,
-  );
+  const input: MetroSummaryInput = {
+    date,
+    ageBucket,
+    metroState,
+    activeAdvisoryHeadlines: activeHeadlines,
+    severeWeather:         { tier: severeWeather.tier, message: severeWeather.message },
+    cold:                  { tier: ctx.cold.tier, message: ctx.cold.message },
+    waterQualityUntested,
+    airTempF:              nwsSnap.data?.air_temp_f ?? null,
+    mode,
+    forecastConfidence,
+    daysOut,
+    rain48hIn:             0,           // TODO: wire actual precip when NWS provides it
+    activeCSOAdvisory,
+    activeClosures,
+    cso,
+  };
+
+  const result = await getOrGenerateMetro(input, escalate);
 
   if (!result) return { summary: null, source: null };
-  return { summary: result.summary, source: result.source };
+  return { summary: enforceDeterministicVerdicts(result.summary, input), source: result.source };
+}
+
+/**
+ * Serve-time override (fresh, cached and stale rows alike): the river-wide
+ * activity statuses and the rapids class come from the rules engine, never
+ * the AI. The AI's note survives only where it agreed on the status.
+ */
+export function enforceDeterministicVerdicts(
+  summary: MetroSummary,
+  input: MetroSummaryInput,
+): MetroSummary {
+  const baseline = metroActivityBaseline(input);
+  return {
+    ...summary,
+    activities: mergeAiNotes(
+      baseline.map((b) => ({ slug: b.slug, status: b.status, note: b.baseReason })),
+      summary.activities,
+    ),
+    rapids_class: rapidsClass(input.metroState.upriver.gageFt ?? 3.0).class,
+  };
 }
