@@ -607,8 +607,10 @@ export function combinedLocationStatus(input: LocationStatusInput): CombinedStat
       : { status: 'caution', source: 'water-quality', reason: 'Sewer overflow upstream — avoid water contact for 72 h', label: 'Sewer overflow' });
   }
 
-  // 5. Post-rain swim hold
-  if (postRainSwimStatus(metro.precip48hIn) === 'caution') {
+  // 5. Post-rain swim hold — only where people get in the water (a hike-only
+  //    trail has no "swim hold"); the chips deny, the card caps at caution,
+  //    the same split as cold water below.
+  if (immersion && postRainSwimStatus(metro.precip48hIn) === 'caution') {
     c.push({
       status: 'caution', source: 'water-quality',
       reason: `${(metro.precip48hIn ?? 0).toFixed(1)}" recent rain — 72 h swim hold`, label: 'Recent rain',

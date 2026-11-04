@@ -20,7 +20,7 @@ import {
   advisoriesForDate,
   bacterialAdvisoryAt,
 } from './verdict-context';
-import { getWeatherDays } from './weather-days';
+import { getStoredWeather } from './weather-days';
 import {
   hasCurrentWaterQuality,
   samplingSeason,
@@ -180,7 +180,7 @@ export async function getLocationDetail(
     { data: nwsSnap },
     { data: resourceRows },
     statusMap,
-    weatherDays,
+    storedWeather,
   ] = await Promise.all([
     supabase
       .from('location_activities')
@@ -213,7 +213,7 @@ export async function getLocationDetail(
     // closed location read "Good conditions" here while the homepage said
     // closed.
     getActiveStatusMap(new Date()),
-    getWeatherDays(),
+    getStoredWeather(),
   ]);
 
   // Fetch latest snapshot for the upriver gauge
@@ -320,14 +320,14 @@ export async function getLocationDetail(
     date,
     waterTempF: snap?.water_temp_f ?? null,
     advisories: scopedAdvisories,
-    weatherDays,
+    ...storedWeather,
   });
   const opStatus = statusMap.get(loc.id) ?? null;
   const gageFt = snap?.gage_ft ?? null;
 
   // Deterministic status (always available, no AI)
   const deterministicStatus = combinedLocationStatus({
-    metro:         { gageFt },
+    metro:         { gageFt, precip48hIn: metroCtx.rain48hIn },
     advisories:    scopedAdvisories,
     locationId:    loc.id,
     locationSlug:  loc.slug,

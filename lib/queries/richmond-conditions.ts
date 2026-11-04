@@ -33,7 +33,7 @@ import { coldAirZone } from '@/lib/safety/cold-season';
 import { metroWaterQualityStatus } from '@/lib/safety/water-quality-season';
 import { getAllLatestWaterQualityReadings } from './water-quality';
 import { activityContextFor, advisoriesForDate, buildMetroVerdictContext } from './verdict-context';
-import { parseWeatherDays } from '@/lib/safety/weather-days';
+import { storedWeatherFromPayload } from './weather-days';
 import type { AgeBucket } from '@/lib/url-state';
 import { apparentTemperatureF, parseNwsWindMph } from '@/lib/utils/apparent-temp';
 import { wetBulbF, heatStressZone, type HeatStressZone } from '@/lib/utils/wet-bulb';
@@ -86,6 +86,7 @@ export async function getRichmondConditionsData(
     periods?:           NwsPeriod[];
     open_meteo_hourly?: OpenMeteoHour[] | null;
     daily_summary?:     unknown;
+    rain_hourly?:       unknown;
   };
   const periods  = payload.periods ?? [];
   const omHours  = payload.open_meteo_hourly ?? [];
@@ -110,7 +111,7 @@ export async function getRichmondConditionsData(
     date,
     waterTempF: upriver.waterTempF,
     advisories,
-    weatherDays: parseWeatherDays(payload.daily_summary),
+    ...storedWeatherFromPayload(payload),
   });
   const severeWeather = metroCtx.severe;
 
