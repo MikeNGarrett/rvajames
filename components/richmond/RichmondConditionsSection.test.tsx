@@ -367,3 +367,32 @@ describe('RichmondConditionsSection', () => {
     expect(html).toContain('Excellent day for the river');
   });
 });
+
+describe('RichmondConditionsSection — strip is a valid <dl> (axe definition-list)', () => {
+  it('every group <div> directly inside the <dl> contains only <dt>/<dd>', () => {
+    const html = renderToStaticMarkup(
+      <RichmondConditionsSection
+        date="2026-11-04"
+        ageBucket="6-9"
+        data={{ ...baseData, waterTempF: 59.7, waterQualityStatus: 'untested' }}
+      />,
+    );
+    const dl = html.slice(html.indexOf('<dl'), html.indexOf('</dl>'));
+    expect(dl).toContain('not tested (off-season)');
+    // Tiny tag walker (no DOM in this test env): record the tag of every
+    // element at depth 1 (the dl's groups) and depth 2 (their children).
+    const groups: string[] = [];
+    const groupChildren: string[] = [];
+    let depth = 0;
+    for (const m of dl.matchAll(/<(\/?)([a-zA-Z][\w-]*)[^>]*?(\/?)>/g)) {
+      const [, closing, tag, selfClosing] = m;
+      if (closing) { depth--; continue; }
+      if (depth === 1) groups.push(tag);
+      if (depth === 2) groupChildren.push(tag);
+      if (!selfClosing) depth++;
+    }
+    expect(groups.length).toBeGreaterThan(0);
+    expect(new Set(groups)).toEqual(new Set(['div']));
+    for (const t of groupChildren) expect(['dt', 'dd']).toContain(t);
+  });
+});

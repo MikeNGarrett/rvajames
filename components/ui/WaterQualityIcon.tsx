@@ -47,6 +47,11 @@ interface Props {
   showLabel?: boolean;
   /** Extra wrapper classes (e.g., to override gap or align). */
   className?: string;
+  /**
+   * The surrounding text already says the state (status rows, the Richmond
+   * strip): hide the icon from assistive tech instead of announcing it twice.
+   */
+  decorative?: boolean;
 }
 
 const STATE = {
@@ -72,14 +77,21 @@ export function WaterQualityIcon({
   size = 16,
   showLabel = false,
   className = '',
+  decorative = false,
 }: Props) {
   const s = STATE[status];
+  // Accessible name: an aria-label needs a role on a <span> (axe
+  // aria-prohibited-attr) — role="img" makes the icon one named graphic.
+  // With showLabel the visible text is the name; when decorative the
+  // neighbouring text is, and the icon is hidden.
+  const a11y = decorative
+    ? { 'aria-hidden': true as const }
+    : showLabel
+      ? {}
+      : { role: 'img' as const, 'aria-label': s.longLabel };
   return (
     <span
-      // Wrapper carries the accessible name. When showLabel is true,
-      // the visible text becomes the name automatically and we omit
-      // aria-label to avoid duplicate announcements.
-      aria-label={showLabel ? undefined : s.longLabel}
+      {...a11y}
       title={s.longLabel}
       className={`inline-flex items-center gap-1.5 shrink-0 ${s.colorClass} ${className}`}
     >

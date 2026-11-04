@@ -119,3 +119,23 @@ describe('WaterQualityIcon — untested (off-season)', () => {
     expect(html).not.toContain('>!<');
   });
 });
+
+describe('WaterQualityIcon — ARIA validity (Lighthouse 2026-11-04)', () => {
+  it('a labelled icon carries role="img" (aria-label on a bare span is prohibited)', () => {
+    const html = renderToStaticMarkup(<WaterQualityIcon status="untested" />);
+    expect(html).toMatch(/<span[^>]*role="img"[^>]*aria-label="Water quality: not tested \(off-season\)"/);
+  });
+
+  it('decorative: hidden from assistive tech, no aria-label', () => {
+    const html = renderToStaticMarkup(<WaterQualityIcon status="safe" decorative />);
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).not.toContain('aria-label=');
+    expect(html).not.toContain('role="img"');
+  });
+
+  it('showLabel: the visible text names it — no role, no aria-label', () => {
+    const html = renderToStaticMarkup(<WaterQualityIcon status="safe" showLabel />);
+    expect(html).not.toContain('aria-label=');
+    expect(html).not.toContain('role="img"');
+  });
+});

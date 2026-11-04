@@ -179,41 +179,46 @@ export function RichmondConditionsSection({ date, ageBucket, data }: Props) {
         <NextHoursTile outlook={data.outlook} />
       </div>
 
-      {/* Secondary inline strip */}
+      {/* Secondary inline strip. Icons live INSIDE the <dd>: a <dl>'s <div>
+          groups may only contain <dt>/<dd> (axe definition-list), which
+          the off-season water-quality icon exposed on 2026-11-04. */}
       <dl className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-text-secondary border-t border-border pt-3">
         {data.waterTempF !== null && (
-          <div className="flex items-center gap-1.5">
-            <span aria-hidden="true">💧</span>
+          <div className="flex items-center">
             <dt className="sr-only">Water temperature</dt>
-            <dd>Water {formatWaterTempF(data.waterTempF)}</dd>
+            <dd className="flex items-center gap-1.5">
+              <span aria-hidden="true">💧</span>
+              Water {formatWaterTempF(data.waterTempF)}
+            </dd>
           </div>
         )}
         {data.waterQualityStatus !== null && (
-          <div className="flex items-center gap-1.5">
-            <WaterQualityIcon status={data.waterQualityStatus} size={18} />
+          <div className="flex items-center">
             <dt className="sr-only">Water quality</dt>
             <dd
-              className={
-                data.waterQualityStatus === 'caution' ? 'text-status-caution-fg font-medium' : ''
-              }
+              className={[
+                'flex items-center gap-1.5',
+                data.waterQualityStatus === 'caution' ? 'text-status-caution-fg font-medium' : '',
+              ].join(' ')}
             >
+              <WaterQualityIcon status={data.waterQualityStatus} size={18} decorative />
               {QUALITY_TEXT[data.waterQualityStatus]}
             </dd>
           </div>
         )}
         {data.uv !== null && (
-          <div className="flex items-center gap-1.5">
-            <span aria-hidden="true">☀</span>
+          <div className="flex items-center">
             <dt className="sr-only">UV index</dt>
-            <dd>
+            <dd className="flex items-center gap-1.5">
+              <span aria-hidden="true">☀</span>
               UV {data.uv.toFixed(0)} ({uvDescriptor(data.uv)})
             </dd>
           </div>
         )}
-        <div className="flex items-center gap-2 flex-1 min-w-[160px]">
-          <span aria-hidden="true">🌈</span>
+        <div className="flex items-center flex-1 min-w-[160px]">
           <dt className="sr-only">Happiness index</dt>
           <dd className="flex items-center gap-2 flex-1">
+            <span aria-hidden="true">🌈</span>
             <span className="whitespace-nowrap">
               Happiness {data.happiness.score}
             </span>

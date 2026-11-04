@@ -73,7 +73,7 @@ export function LocationStatusRow({
     >
       {showWq && waterQuality && (
         <li className="inline-flex items-center gap-1.5">
-          <WaterQualityIcon status={waterQuality.status} size={16} />
+          <WaterQualityIcon status={waterQuality.status} size={16} decorative />
           <span>{WQ_TEXT[waterQuality.status]}</span>
         </li>
       )}
