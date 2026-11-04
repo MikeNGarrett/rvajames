@@ -10,7 +10,13 @@ import {
   type LocationActivityVerdict,
 } from '@/lib/safety/location-activities';
 import { getActiveStatusMap } from './location-status';
-import { buildMetroVerdictContext, activityContextFor } from './verdict-context';
+import { buildMetroVerdictContext, activityContextFor, bacterialAdvisoryAt } from './verdict-context';
+import {
+  hasCurrentWaterQuality,
+  samplingSeason,
+  waterQualityState,
+  type WaterQualityState,
+} from '@/lib/safety/water-quality-season';
 import { getLatestWaterQualityReading, getLatestReadingByStationCode, type WaterQualityReading } from './water-quality';
 import { getStationConfig } from '@/lib/data/station-mapping';
 import { resolveDateMode } from './date-range';
@@ -67,17 +73,19 @@ export interface LocationDetail {
     sort_order: number;
   }[];
   /**
-   * Latest water quality reading for the mapped JRA station, plus capability
-   * metadata from the station mapping.
+   * Latest water quality reading for the mapped JRA station, capability
+   * metadata from the station mapping, and the sampling-season state (the
+   * panel shows an off-season card — no stale value — Labor Day → Memorial
+   * Day).
    *
-   * null when:
-   *   - This slug has no mapped JRA station (e.g. USGS gauge slugs)
-   *   - No readings exist yet for the mapped station
+   * null when this slug has no mapped JRA station (e.g. USGS gauge slugs).
+   * reading is null when the station has no samples at all.
    */
   waterQuality: {
-    reading: WaterQualityReading;
+    reading: WaterQualityReading | null;
     /** True when the primary station tests enterococcus (currently always false — all JRA stations are E. coli–only). */
     testsEnterococcus: boolean;
+    state: WaterQualityState;
   } | null;
   /**
    * Upstream CSO signal. null when no active advisories from upstream outfalls
@@ -236,14 +244,20 @@ export async function getLocationDetail(
 
   const testsEnterococcus =
     stationConfig?.primaryStations.some((s) => s.bacteria.includes('enterococcus')) ?? false;
-  const waterQuality = wqReading
-    ? { reading: wqReading, testsEnterococcus }
+  const wqState = waterQualityState(wqReading ? { daysOld: wqReading.daysOld } : null, date);
+  const waterQuality = stationConfig
+    ? { reading: wqReading, testsEnterococcus, state: wqState }
     : null;
+  const watchState = waterQualityState(
+    upstreamWatchReading ? { daysOld: upstreamWatchReading.daysOld } : null, date,
+  );
 
-  // Build structured water quality input for the AI per-call message.
+  // Build structured water quality input for the AI per-call message. Only
+  // CURRENT readings (≤14 days) are passed: off-season the AI gets no numbers
+  // at all, just the season note — it used to be fed 53-day-old values.
   const waterQualityInput: WaterQualityInput | null = stationConfig
     ? {
-        primaryStation: wqReading
+        primaryStation: wqReading && hasCurrentWaterQuality(wqState)
           ? {
               stationCode:            wqReading.stationCode ?? '',
               stationName:            wqReading.stationName,
@@ -254,7 +268,7 @@ export async function getLocationDetail(
               testsEnterococcus,
             }
           : null,
-        watchStation: upstreamWatchReading
+        watchStation: upstreamWatchReading && hasCurrentWaterQuality(watchState)
           ? {
               stationCode:      upstreamWatchReading.stationCode ?? '',
               stationName:      upstreamWatchReading.stationName,
@@ -314,7 +328,8 @@ export async function getLocationDetail(
     locationSlug:      loc.slug,
     activitySlugs,
     activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0,
-    hasCurrentWaterQuality: wqReading !== null && wqReading.daysOld <= 14,
+    hasCurrentWaterQuality: hasCurrentWaterQuality(wqState),
+    bacterialAdvisoryActive: bacterialAdvisoryAt(scopedAdvisories, loc.id),
   });
   const deterministicActivities = computeLocationActivities({
     locationActivities: joinedActivities,
@@ -361,6 +376,10 @@ export async function getLocationDetail(
       severeWeather: metroCtx.severe,
       availableActivitySlugs: activitySlugs,
       waterQuality: waterQualityInput,
+      bacteriaSeason: (() => {
+        const season = samplingSeason(date);
+        return { inSeason: season.inSeason, nextSeasonStart: season.nextSeasonStart };
+      })(),
       // Project to count-only shape for the AI prompt (sub-goal 96).
       // UpstreamCsoSignal still carries the full outfalls array for the UI
       // (UpstreamCsoPanel) but the AI input intentionally omits outfall names.

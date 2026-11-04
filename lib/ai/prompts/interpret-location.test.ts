@@ -178,6 +178,58 @@ describe('buildUserMessage — water quality section', () => {
 
 // ─── buildUserMessage — severe weather directive ─────────────────────────────
 
+describe('buildUserMessage — bacteria off-season', () => {
+  const lastSeason = {
+    stationCode: 'J20', stationName: 'Rope Swing at Tredegar',
+    ecoliCfuPer100ml: 2419.6, enterococciCfuPer100ml: null,
+    daysOld: 4, freshness: 'current' as const, testsEnterococcus: false,
+  };
+
+  it('off-season with no current sample: says testing is off and cites no CFU values', () => {
+    const msg = buildUserMessage({
+      ...baseInput,
+      date: '2026-11-03',
+      bacteriaSeason: { inSeason: false, nextSeasonStart: '2027-05-31' },
+      // location.ts drops non-current readings, so primaryStation is null.
+      waterQuality: { primaryStation: null, watchStation: null },
+    });
+    expect(msg).toContain('OFF-SEASON');
+    expect(msg).toContain('May 31, 2027');
+    expect(msg).not.toMatch(/CFU/);
+    expect(msg).not.toMatch(/2419/);
+  });
+
+  it('off-season but a late sample is still current (Sep 15): shows it, notes season ended', () => {
+    const msg = buildUserMessage({
+      ...baseInput,
+      date: '2026-09-15',
+      bacteriaSeason: { inSeason: false, nextSeasonStart: '2027-05-31' },
+      waterQuality: { primaryStation: lastSeason, watchStation: null },
+    });
+    expect(msg).toContain('season has ended');
+    expect(msg).toContain('2419.6 CFU/100mL');
+    expect(msg).not.toContain('OFF-SEASON');
+  });
+
+  it('applies to locations with no mapped station too', () => {
+    const msg = buildUserMessage({
+      ...baseInput,
+      bacteriaSeason: { inSeason: false, nextSeasonStart: '2027-05-31' },
+      waterQuality: null,
+    });
+    expect(msg).toContain('OFF-SEASON');
+  });
+
+  it('in season: no season note', () => {
+    const msg = buildUserMessage({
+      ...baseInput,
+      bacteriaSeason: { inSeason: true, nextSeasonStart: '2026-05-25' },
+      waterQuality: { primaryStation: lastSeason, watchStation: null },
+    });
+    expect(msg).not.toMatch(/OFF-SEASON|season has ended/);
+  });
+});
+
 describe('buildUserMessage — severe weather directive', () => {
   it('omits the directive when severeWeather is absent', () => {
     const msg = buildUserMessage(baseInput);

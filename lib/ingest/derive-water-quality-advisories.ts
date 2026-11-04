@@ -24,6 +24,7 @@
 import { createServerClient } from '@/lib/supabase/server';
 import type { RunResult } from './run';
 import { ACCESS_POINT_STATIONS, JRA_STATIONS } from '@/lib/data/station-mapping';
+import { WQ_RECENT_DAYS } from '@/lib/safety/water-quality-season';
 
 // ── VDH single-sample recreational water thresholds ──────────────────────────
 
@@ -36,7 +37,10 @@ const ENTERO_MAX   = 104;
 /** Enterococci CFU/100mL — 2× threshold → 'high' severity */
 const ENTERO_HIGH  = 104 * 2;
 
-const RECENCY_DAYS = 14;  // only derive from readings within last 14 days
+// Only derive from current readings — the same 14-day window every surface
+// uses (lib/safety/water-quality-season). Off-season nothing is current, so
+// no advisories are derived from last season's samples.
+const RECENCY_DAYS = WQ_RECENT_DAYS;
 const TTL_DAYS     = 7;   // advisory expires after next sampling cycle
 
 /** Canonical source system name for all JRA water-quality advisories. */

@@ -62,7 +62,9 @@ export interface WaterQualityState {
 }
 
 const FRESH_DAYS = 7;
-const RECENT_DAYS = 14;
+/** A sample this many days old or newer still counts as current data. */
+export const WQ_RECENT_DAYS = 14;
+const RECENT_DAYS = WQ_RECENT_DAYS;
 
 /**
  * State of the bacteria signal for a location on a date. A sample within
@@ -101,4 +103,33 @@ export function formatSeasonDate(dateIso: string): string {
   return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', {
     month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC',
   });
+}
+
+/** VDH single-sample recreational maxima (CFU/100mL). */
+const ECOLI_MAX = 235;
+const ENTERO_MAX = 104;
+
+export type MetroWaterQualityStatus = 'safe' | 'caution' | 'untested';
+
+/**
+ * One status for a set of stations (the Richmond Conditions "Quality"
+ * strip): caution if any CURRENT sample exceeds a VDH single-sample max,
+ * safe if current samples exist and none exceed, 'untested' off-season with
+ * nothing current, null in season with nothing current (late results — say
+ * nothing rather than guess).
+ */
+export function metroWaterQualityStatus(
+  samples: { daysOld: number; ecoli: number | null; entero: number | null }[],
+  dateIso: string,
+): { status: MetroWaterQualityStatus | null; hasCurrent: boolean } {
+  const current = samples.filter(
+    (x) => x.daysOld <= WQ_RECENT_DAYS && (x.ecoli !== null || x.entero !== null),
+  );
+  if (current.length > 0) {
+    const exceeds = current.some(
+      (x) => (x.ecoli !== null && x.ecoli >= ECOLI_MAX) || (x.entero !== null && x.entero >= ENTERO_MAX),
+    );
+    return { status: exceeds ? 'caution' : 'safe', hasCurrent: true };
+  }
+  return { status: samplingSeason(dateIso).inSeason ? null : 'untested', hasCurrent: false };
 }

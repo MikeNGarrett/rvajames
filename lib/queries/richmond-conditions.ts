@@ -30,7 +30,8 @@ import {
   type HourlyForecast,
 } from '@/lib/safety/rules';
 import { coldAirZone } from '@/lib/safety/cold-season';
-import { hasCurrentWaterQuality, waterQualityState } from '@/lib/safety/water-quality-season';
+import { metroWaterQualityStatus } from '@/lib/safety/water-quality-season';
+import { getAllLatestWaterQualityReadings } from './water-quality';
 import { activityContextFor, buildMetroVerdictContext } from './verdict-context';
 import type { AgeBucket } from '@/lib/url-state';
 import { apparentTemperatureF, parseNwsWindMph } from '@/lib/utils/apparent-temp';
@@ -94,7 +95,7 @@ export async function getRichmondConditionsData(
 
   const { data: advisoriesRows } = await supabase
     .from('advisories')
-    .select('kind, severity, headline')
+    .select('kind, severity, headline, location_ids')
     .or(`effective_to.is.null,effective_to.gte.${new Date().toISOString()}`);
   const advisories = advisoriesRows ?? [];
 
@@ -109,9 +110,6 @@ export async function getRichmondConditionsData(
   });
   const severeWeather = metroCtx.severe;
 
-  const bacterialAdvisoryActive = advisories.some(
-    (a) => a.kind === 'water_quality',
-  );
   // Winter/cold/frost alerts are scored through the cold tier instead.
   const maxSeverity = happinessAdvisorySeverity(advisories);
 
@@ -144,6 +142,15 @@ export async function getRichmondConditionsData(
       .or(`effective_to.is.null,effective_to.gte.${new Date().toISOString()}`);
     closuresAtTopLocations = count ?? 0;
   }
+
+  // A JRA exceedance at one of these marquee spots' OWN stations. Upstream-
+  // watch advisories are 'low' (a leading indicator, not a hit), and a hit
+  // at, say, Chapel Island's kayak launch shouldn't tell every family in
+  // Richmond to avoid swimming.
+  const bacterialAdvisoryActive = advisories.some(
+    (a) => a.kind === 'water_quality' && a.severity !== 'low'
+      && (a.location_ids ?? []).some((id) => topIds.includes(id)),
+  );
 
   // ── 4. Compute apparent-temp + wet-bulb from current hour ─────────────────
   // Open-Meteo hours are anchored to 00:00 TODAY ET (the ingest requests
@@ -202,26 +209,19 @@ export async function getRichmondConditionsData(
     v: h.apparentF,
   }));
 
-  // ── 6. Water quality status — quick read from existing helper data ────────
-  // For sub-goal 90 we surface only the deterministic "safe / caution / null"
-  // signal from the most recent water_quality_readings row if present. The
-  // detailed JRA panel on /locations/[slug] already shows the full reading.
-  const { data: wqRow } = await supabase
-    .from('water_quality_readings')
-    .select('ecoli_cfu_per_100ml, enterococci_cfu_per_100ml, collected_at')
-    .order('collected_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  const latestWqDays = wqRow?.collected_at
-    ? Math.floor((Date.now() - new Date(wqRow.collected_at).getTime()) / 86_400_000)
-    : null;
-  const wqState = waterQualityState(latestWqDays === null ? null : { daysOld: latestWqDays }, date);
-  let waterQualityStatus: 'safe' | 'caution' | null = null;
-  if (wqRow && hasCurrentWaterQuality(wqState)) {
-    const ecoli = wqRow.ecoli_cfu_per_100ml ?? 0;
-    const ent   = wqRow.enterococci_cfu_per_100ml ?? 0;
-    waterQualityStatus = ecoli >= 235 || ent >= 104 ? 'caution' : 'safe';
-  }
+  // ── 6. Water quality — the same marquee spots, season-aware ─────────────
+  // Latest sample per mapped station for TOP_LOCATIONS. Off-season with
+  // nothing current → 'untested' ("Not tested (off-season)") rather than
+  // silence, which read as "fine"; in season with late results → null.
+  const wqBySlug = await getAllLatestWaterQualityReadings();
+  const metroWq = metroWaterQualityStatus(
+    TOP_LOCATIONS.flatMap((slug) => {
+      const r = wqBySlug[slug];
+      return r ? [{ daysOld: r.daysOld, ecoli: r.ecoliCfuPer100ml, entero: r.enterococciCfuPer100ml }] : [];
+    }),
+    date,
+  );
+  const waterQualityStatus = metroWq.status;
 
   // ── 7. Run the rules engine ───────────────────────────────────────────────
   // The swim tile is the metro swim + wade verdict at this age: Westham gage,
@@ -234,7 +234,7 @@ export async function getRichmondConditionsData(
       locationSlug:           '',
       activitySlugs:          ['swim', 'wade'],
       activeCSOAdvisory:      csoActiveRecent,
-      hasCurrentWaterQuality: hasCurrentWaterQuality(wqState),
+      hasCurrentWaterQuality: metroWq.hasCurrent,
       bacterialAdvisoryActive,
     }),
   );

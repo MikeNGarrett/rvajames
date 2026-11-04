@@ -241,6 +241,7 @@ export default async function LocationPage({ params, searchParams }: Props) {
             <WaterQualityPanel
               reading={location.waterQuality.reading}
               testsEnterococcus={location.waterQuality.testsEnterococcus}
+              state={location.waterQuality.state}
             />
           )}
 

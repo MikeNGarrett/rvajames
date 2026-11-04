@@ -19,6 +19,7 @@ import {
   type SevereWeatherResult,
 } from '@/lib/safety/rules';
 import { samplingSeason } from '@/lib/safety/water-quality-season';
+import { advisoryAppliesTo } from '@/lib/safety/alerts';
 
 export interface MetroVerdictContext {
   date:   string;
@@ -78,4 +79,19 @@ export function activityContextFor(
     cold:              metro.cold.tier,
     exposureClass:     locationExposureClass(opts.locationSlug, opts.activitySlugs),
   };
+}
+
+/**
+ * A JRA bacteria exceedance at THIS location's own station (moderate/high).
+ * Upstream-watch advisories are 'low' — a leading indicator, not a hit here —
+ * and don't deny water contact on their own.
+ */
+export function bacterialAdvisoryAt(
+  advisories: { kind: string; severity: string; location_ids?: string[] | null }[],
+  locationId: string,
+): boolean {
+  return advisories.some(
+    (a) => a.kind === 'water_quality' && a.severity !== 'low'
+      && (a.location_ids?.length ?? 0) > 0 && advisoryAppliesTo(a, locationId),
+  );
 }

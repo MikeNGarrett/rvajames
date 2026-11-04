@@ -6,6 +6,7 @@ import {
   waterQualityState,
   hasCurrentWaterQuality,
   formatSeasonDate,
+  metroWaterQualityStatus,
 } from './water-quality-season';
 
 describe('season boundaries', () => {
@@ -59,5 +60,31 @@ describe('waterQualityState', () => {
 describe('formatSeasonDate', () => {
   it('formats without time-zone drift', () => {
     expect(formatSeasonDate('2027-05-31')).toBe('May 31, 2027');
+  });
+});
+
+describe('metroWaterQualityStatus (Richmond "Quality" strip)', () => {
+  const sample = (daysOld: number, ecoli: number | null) => ({ daysOld, ecoli, entero: null });
+
+  it('caution when any current sample exceeds the VDH max', () => {
+    expect(metroWaterQualityStatus([sample(3, 80), sample(3, 400)], '2026-07-15'))
+      .toEqual({ status: 'caution', hasCurrent: true });
+  });
+
+  it('safe when current samples are all within the max', () => {
+    expect(metroWaterQualityStatus([sample(3, 80), sample(10, 120)], '2026-07-15').status).toBe('safe');
+  });
+
+  it('off-season with nothing current → untested (not silence)', () => {
+    expect(metroWaterQualityStatus([sample(61, 2419.6)], '2026-11-03'))
+      .toEqual({ status: 'untested', hasCurrent: false });
+  });
+
+  it('in season with late results → null (say nothing rather than guess)', () => {
+    expect(metroWaterQualityStatus([sample(20, 80)], '2026-07-15').status).toBeNull();
+  });
+
+  it('a late sample 4 days after Labor Day still counts', () => {
+    expect(metroWaterQualityStatus([sample(4, 2419.6)], '2026-09-15').status).toBe('caution');
   });
 });

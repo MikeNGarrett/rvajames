@@ -203,7 +203,7 @@
       "notes": "60-ft outdoor climbing wall on the floodwall."
     },
     "chapel-island": {
-      "_comment": "OUTSIDE the floodwall (downstream of the Great Shiplock floodgate). 0.5-mi gravel trail loop, sandy beach, kayak launch. Freshwater-tidal boundary; no JRA-tested bacteria data — no swim activity surfaced. Uses the standard flood_close_ft convention at 12 ft Westham.",
+      "_comment": "OUTSIDE the floodwall (downstream of the Great Shiplock floodgate). 0.5-mi gravel trail loop, sandy beach, kayak launch. Freshwater-tidal boundary. JRA samples here in season (station J41, Memorial Day–Labor Day) — still no swim activity surfaced. Uses the standard flood_close_ft convention at 12 ft Westham.",
       "outside_floodwall": true,
       "flood_close_ft": 12.0,
       "notes": "Quiet island a footbridge from Great Shiplock."

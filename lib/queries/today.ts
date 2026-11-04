@@ -6,7 +6,13 @@ import { getForecast } from './forecast';
 import { getAllLatestWaterQualityReadings } from './water-quality';
 import type { NoaaAhpsForecastPoint, NoaaAhpsPayload } from '@/lib/ingest/noaa-ahps';
 import { combinedLocationStatus, riverWideActivityStatuses, type SafetyStatus } from '@/lib/safety/rules';
-import { buildMetroVerdictContext, activityContextFor } from './verdict-context';
+import { buildMetroVerdictContext, activityContextFor, bacterialAdvisoryAt } from './verdict-context';
+import { isImmersionActivity } from '@/lib/safety/cold-season';
+import {
+  hasCurrentWaterQuality,
+  waterQualityState,
+  type WaterQualityState,
+} from '@/lib/safety/water-quality-season';
 import {
   computeLocationActivities,
   type LocationActivityVerdict,
@@ -27,8 +33,11 @@ export interface DeterministicStatus {
 
 /** Water-quality badge data for homepage tiles. null = no badge (off-season or no data). */
 export interface WaterQualityBadge {
-  /** 'safe' = within VDH thresholds; 'caution' = exceeds single-sample max */
-  status: 'safe' | 'caution';
+  /**
+   * 'safe' = within VDH thresholds; 'caution' = exceeds single-sample max;
+   * 'untested' = off-season (no current sample) at a water-contact location.
+   */
+  status: 'safe' | 'caution' | 'untested';
   ecoliCfuPer100ml: number | null;
 }
 
@@ -43,9 +52,9 @@ export interface LocationSummary {
   deterministicStatus: DeterministicStatus;
   snapshotAge: number | null;
   /**
-   * Water-quality badge data. null when:
-   *   - No JRA station is mapped to this access point
-   *   - No reading within the 14-day recency window exists
+   * Water-quality badge data. 'untested' off-season (Labor Day → Memorial
+   * Day) at locations with water-contact activities. null when:
+   *   - No current reading (in season) or no water contact (off-season)
    *   - Most recent reading has no bacteria measurement (both null)
    */
   waterQuality: WaterQualityBadge | null;
@@ -311,17 +320,22 @@ const STATUS_SORT_ORDER: Record<SafetyStatus, number> = {
 /** VDH single-sample recreational water thresholds (mirrors thresholds.json). */
 const WQ_ECOLI_MAX  = 235;
 const WQ_ENTERO_MAX = 104;
-const WQ_RECENCY_DAYS = 14;
 
 /**
- * Computes the homepage water-quality badge state from a latest reading.
- * Returns null when the reading is absent, too old, or has no bacteria values.
+ * Computes the homepage water-quality badge from the latest reading and the
+ * sampling-season state. Off-season, water-contact locations get an explicit
+ * "not tested" badge — silence used to read as "fine".
  */
-function computeWaterQualityBadge(
+export function computeWaterQualityBadge(
   reading: Awaited<ReturnType<typeof getAllLatestWaterQualityReadings>>[string] | null,
+  state: WaterQualityState,
+  hasWaterContact: boolean,
 ): WaterQualityBadge | null {
-  if (!reading) return null;
-  if (reading.daysOld > WQ_RECENCY_DAYS) return null;
+  if (!reading || !hasCurrentWaterQuality(state)) {
+    return state.kind === 'off-season' && hasWaterContact
+      ? { status: 'untested', ecoliCfuPer100ml: null }
+      : null;
+  }
 
   const ecoli  = reading.ecoliCfuPer100ml;
   const entero = reading.enterococciCfuPer100ml;
@@ -464,6 +478,7 @@ async function getObservedTodayData(
     const locationActivities = activitiesByLocation.get(loc.id) ?? [];
     const activitySlugs = locationActivities.map((la) => la.activity.slug);
     const wqReading = wqReadings[loc.slug] ?? null;
+    const wqState = waterQualityState(wqReading ? { daysOld: wqReading.daysOld } : null, date);
 
     const combined = combinedLocationStatus({
       metro:         { gageFt: upriverGageFt },
@@ -483,7 +498,8 @@ async function getObservedTodayData(
       locationSlug:      loc.slug,
       activitySlugs,
       activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0, // per-location
-      hasCurrentWaterQuality: wqReading !== null && wqReading.daysOld <= WQ_RECENCY_DAYS,
+      hasCurrentWaterQuality: hasCurrentWaterQuality(wqState),
+      bacterialAdvisoryActive: bacterialAdvisoryAt(advisoriesForRules, loc.id),
     });
     const riverwideVerdicts = upriverGageFt !== null
       ? riverWideActivityStatuses({ ...context, upriverGageFt })
@@ -502,7 +518,9 @@ async function getObservedTodayData(
       latestWaterTempF: upriverWaterTempF,
       deterministicStatus: { status: combined.status, label: combined.label, reason: combined.reason },
       snapshotAge,
-      waterQuality: computeWaterQualityBadge(wqReading),
+      waterQuality: computeWaterQualityBadge(
+        wqReading, wqState, activitySlugs.some(isImmersionActivity),
+      ),
       upstreamCso,
       activities,
     };
@@ -632,6 +650,7 @@ async function getForecastTodayData(
       locationSlug:      loc.slug,
       activitySlugs,
       activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0, // per-location
+      bacterialAdvisoryActive: bacterialAdvisoryAt(advisoriesForRules, loc.id),
     });
     const riverwideVerdicts = upriverGageFt !== null
       ? riverWideActivityStatuses({ ...context, upriverGageFt })

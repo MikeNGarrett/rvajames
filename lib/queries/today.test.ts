@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { buildAdvisoryDateFilter } from './today';
+import { buildAdvisoryDateFilter, computeWaterQualityBadge } from './today';
+import { waterQualityState } from '@/lib/safety/water-quality-season';
 
 // ── buildAdvisoryDateFilter ───────────────────────────────────────────────────
 //
@@ -65,5 +66,37 @@ describe('buildAdvisoryDateFilter', () => {
     expect(f.fromLt).toBe('2026-11-08T05:00:00Z');  // EST midnight start (25h later)
     const diff = new Date(f.fromLt).getTime() - new Date(f.toGt).getTime();
     expect(diff).toBe(90_000_000); // 25 hours in ms
+  });
+});
+
+// ── computeWaterQualityBadge (bacteria season, cold-season plan P1.7) ────────
+
+describe('computeWaterQualityBadge', () => {
+  const reading = (daysOld: number, ecoli: number) => ({
+    stationName: 'Pony Pasture', stationCode: 'J23', organization: 'JRA',
+    collectedAt: new Date('2026-09-03T14:00:00Z'), daysOld,
+    ecoliCfuPer100ml: ecoli, enterococciCfuPer100ml: null,
+    ecoliAverage: null, enterococciAverage: null, waterTempF: null, airTempF: null,
+    turbidity: null, salinity: null, siteConditions: null,
+  });
+  const badge = (r: ReturnType<typeof reading> | null, date: string, contact = true) =>
+    computeWaterQualityBadge(r, waterQualityState(r ? { daysOld: r.daysOld } : null, date), contact);
+
+  it('current sample → safe / caution as before', () => {
+    expect(badge(reading(3, 80), '2026-07-15')?.status).toBe('safe');
+    expect(badge(reading(3, 400), '2026-07-15')?.status).toBe('caution');
+  });
+
+  it('off-season, nothing current, water-contact location → untested (no old value)', () => {
+    expect(badge(reading(61, 2419.6), '2026-11-03')).toEqual({ status: 'untested', ecoliCfuPer100ml: null });
+    expect(badge(null, '2026-11-03')?.status).toBe('untested');
+  });
+
+  it('off-season at a trail-only location → no badge', () => {
+    expect(badge(reading(61, 80), '2026-11-03', false)).toBeNull();
+  });
+
+  it('in season but late → no badge (not "untested")', () => {
+    expect(badge(reading(20, 80), '2026-07-15')).toBeNull();
   });
 });

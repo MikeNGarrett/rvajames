@@ -98,10 +98,12 @@ export interface RichmondConditionsData {
   outlook:         NextHoursOutlook;
   waterTempF:      number | null;
   /**
-   * JRA water-quality summary status. null when no fresh reading.
-   * 'safe' = within VDH single-sample max; 'caution' = exceeds.
+   * JRA water-quality summary across the marquee swim spots.
+   * 'safe' = current samples within VDH single-sample max; 'caution' = one
+   * exceeds; 'untested' = off-season (Labor Day → Memorial Day), nothing
+   * current; null = in season but results are late.
    */
-  waterQualityStatus: 'safe' | 'caution' | null;
+  waterQualityStatus: 'safe' | 'caution' | 'untested' | null;
   /** Current UV index 0–11+. null when Open-Meteo unreachable last cron. */
   uv:              number | null;
   /** 4h apparent-temp sparkline {t, v} pairs. Optional. */
@@ -113,6 +115,12 @@ interface Props {
   ageBucket: AgeBucket;
   data:      RichmondConditionsData;
 }
+
+const QUALITY_TEXT: Record<NonNullable<RichmondConditionsData['waterQualityStatus']>, string> = {
+  safe:     'Quality OK',
+  caution:  'Quality caution',
+  untested: 'Quality not tested (off-season)',
+};
 
 /** UV descriptor per WHO + EPA bands. */
 function uvDescriptor(uv: number): string {
@@ -188,7 +196,7 @@ export function RichmondConditionsSection({ date, ageBucket, data }: Props) {
                 data.waterQualityStatus === 'caution' ? 'text-status-caution-fg font-medium' : ''
               }
             >
-              Quality {data.waterQualityStatus === 'safe' ? 'OK' : 'caution'}
+              {QUALITY_TEXT[data.waterQualityStatus]}
             </dd>
           </div>
         )}

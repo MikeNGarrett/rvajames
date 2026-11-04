@@ -105,3 +105,17 @@ describe('WaterQualityIcon', () => {
     });
   });
 });
+
+describe('WaterQualityIcon — untested (off-season)', () => {
+  it('announces "not tested (off-season)"', () => {
+    const html = renderToStaticMarkup(<WaterQualityIcon status="untested" />);
+    expect(html).toContain('aria-label="Water quality: not tested (off-season)"');
+  });
+
+  it('renders a hollow outline drop (no fill, no "!") so it never reads as safe', () => {
+    const html = renderToStaticMarkup(<WaterQualityIcon status="untested" />);
+    expect(html).toContain('fill="none"');
+    expect(html).toContain('stroke="currentColor"');
+    expect(html).not.toContain('>!<');
+  });
+});

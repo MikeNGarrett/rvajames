@@ -73,3 +73,13 @@ describe('LocationStatusRow', () => {
     expect(html).toContain('2 overflows upstream');
   });
 });
+
+describe('LocationStatusRow — off-season', () => {
+  it('says "Not tested (off-season)" for an untested badge', () => {
+    const html = renderToStaticMarkup(
+      <LocationStatusRow waterQuality={{ status: 'untested', ecoliCfuPer100ml: null }} upstreamCso={null} />,
+    );
+    expect(html).toContain('Not tested (off-season)');
+    expect(html).not.toContain('Water OK');
+  });
+});

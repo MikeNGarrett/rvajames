@@ -1,5 +1,5 @@
 /**
- * WaterQualityIcon — unified safe/caution water-quality indicator.
+ * WaterQualityIcon — unified safe/caution/not-tested water-quality indicator.
  *
  * History
  *   Replaces the inline WaterDropBadge that lived inside RiverLevelTile.tsx
@@ -32,9 +32,15 @@
  *   - size={28}+ for detail-page heroes
  */
 
+export type WaterQualityIconStatus = 'safe' | 'caution' | 'untested';
+
 interface Props {
-  /** 'safe' = within VDH single-sample max; 'caution' = exceeds. */
-  status: 'safe' | 'caution';
+  /**
+   * 'safe' = within VDH single-sample max; 'caution' = exceeds;
+   * 'untested' = bacteria-testing off-season (Labor Day → Memorial Day),
+   * rendered as a hollow outline drop so it never reads as "safe".
+   */
+  status: WaterQualityIconStatus;
   /** Pixel size (square). Default 16. */
   size?: number;
   /** Render a short visible text label next to the icon. */
@@ -53,6 +59,11 @@ const STATE = {
     longLabel:  'Water quality: elevated bacteria',
     shortLabel: 'Water caution',
     colorClass: 'text-status-caution-fg',
+  },
+  untested: {
+    longLabel:  'Water quality: not tested (off-season)',
+    shortLabel: 'Not tested',
+    colorClass: 'text-text-secondary',
   },
 } as const;
 
@@ -79,10 +90,14 @@ export function WaterQualityIcon({
         aria-hidden="true"
         className="flex-shrink-0"
       >
-        {/* Water drop body — fills most of the 24x24 viewBox */}
+        {/* Water drop body — fills most of the 24x24 viewBox. Off-season it's
+            a hollow outline: no data, so no "filled = measured" signal. */}
         <path
           d="M12 2 C10 5 4 11 4 16 a8 8 0 0 0 16 0 C20 11 14 5 12 2 Z"
-          fill="currentColor"
+          fill={status === 'untested' ? 'none' : 'currentColor'}
+          stroke={status === 'untested' ? 'currentColor' : undefined}
+          strokeWidth={status === 'untested' ? 2 : undefined}
+          strokeDasharray={status === 'untested' ? '3 2' : undefined}
         />
         {status === 'caution' && (
           /*

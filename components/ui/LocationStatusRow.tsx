@@ -4,8 +4,10 @@
  * RiverLevelTile (tile redesign round, 2026-06-04+).
  *
  * Renders up to two indicators side-by-side:
- *   1. Water quality — when JRA has a fresh reading mapped to this
- *      location. Uses the new shape-distinct WaterQualityIcon.
+ *   1. Water quality — when JRA has a current reading mapped to this
+ *      location, or "Not tested (off-season)" Labor Day → Memorial Day at
+ *      locations with water-contact activities. Uses the shape-distinct
+ *      WaterQualityIcon.
  *   2. Upstream CSO state — affirmative "No overflows upstream" when
  *      count is 0, CsoBadge + count text when count > 0. Per the
  *      tile-redesign discussion 2026-06-03, surfacing the affirmative
@@ -35,6 +37,12 @@
 import type { LocationSummary } from '@/lib/queries/today';
 import { WaterQualityIcon } from './WaterQualityIcon';
 import { CsoBadge } from './CsoBadge';
+
+const WQ_TEXT: Record<NonNullable<LocationSummary['waterQuality']>['status'], string> = {
+  safe:     'Water OK',
+  caution:  'Water caution',
+  untested: 'Not tested (off-season)',
+};
 
 interface Props {
   waterQuality: LocationSummary['waterQuality'];
@@ -66,7 +74,7 @@ export function LocationStatusRow({
       {showWq && waterQuality && (
         <li className="inline-flex items-center gap-1.5">
           <WaterQualityIcon status={waterQuality.status} size={16} />
-          <span>Water {waterQuality.status === 'safe' ? 'OK' : 'caution'}</span>
+          <span>{WQ_TEXT[waterQuality.status]}</span>
         </li>
       )}
       {showCso && (

@@ -191,6 +191,27 @@ is nearly twice as close. Reassigned.
 | shiplock-trail | Chapel Island (J41) | 1.06 mi | User-confirmed by ObjectID |
 | pipeline-trail | 14th Street | 0.49 mi | Closest station (location is closed) |
 
+> **Source of truth is `lib/data/station-mapping.ts`.** Several rows above
+> predate later corrections (e.g. pump-house → J26 Robious Landing in code).
+
+### 2026-11-03 additions (cold-season plan, bacteria off-season audit)
+
+Every location with a water-contact activity (swim, wade, tubing, snorkeling,
+kayak) or water's-edge fishing was audited. Five had a JRA station within
+~0.3 mi but no mapping, so they showed no water-quality panel, received no
+bacteria advisories, and read "untested" even in season:
+
+| Access point | Station | Distance | Why |
+|---|---|---|---|
+| huguenot-flatwater | Huguenot Flatwater (J24) | 0.27 mi | Direct name/location match (swim + kayak) |
+| tredegar-rope-swing | Rope Swing at Tredegar (J20) | 0.30 mi | Direct name match (swim) |
+| tredegar-boat-ramp | Rope Swing at Tredegar (J20) | 0.03 mi | "Tredegar Beach" point ~50 ft downstream (kayak) |
+| chapel-island | Chapel Island (J41) | 0.13 mi | Direct name/location match (kayak) |
+| dock-street-park | Chapel Island (J41) | 0.15 mi | Nearest station (fishing) |
+
+Deliberately unmapped: **ancarrows-landing** — tidal corridor across the
+river from J08 (0.35 mi); `thresholds.json` marks it `no_jra_station`.
+
 ---
 
 ## Advisory kind decision

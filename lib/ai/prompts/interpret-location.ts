@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { formatSeasonDate } from '@/lib/safety/water-quality-season';
 
 // ─── Output schema (zod mirrors the JSON schema in system-prompt.ts) ─────────
 
@@ -102,6 +103,12 @@ export interface InterpretLocationInput {
    */
   waterQuality: WaterQualityInput | null;
   /**
+   * James River Watch sampling season (Memorial Day → Labor Day). Off-season
+   * the AI is told testing has stopped and gets no bacteria numbers at all.
+   * Optional so older fixtures still type-check; location.ts always sets it.
+   */
+  bacteriaSeason?: { inSeason: boolean; nextSeasonStart: string };
+  /**
    * Upstream CSO signal for this location — count-only (sub-goal 96).
    * null = no active CSO events upstream in the past 72 h (count === 0).
    * Non-null = one or more outfalls discharged upstream within the window.
@@ -174,13 +181,29 @@ export function buildUserMessage(input: InterpretLocationInput): string {
   lines.push('');
   lines.push('--- Water quality (James River Watch) ---');
 
+  const offSeason = input.bacteriaSeason ? !input.bacteriaSeason.inSeason : false;
+  const hasCurrentPrimary = input.waterQuality?.primaryStation != null;
+  if (offSeason && input.bacteriaSeason) {
+    const resume = formatSeasonDate(input.bacteriaSeason.nextSeasonStart);
+    lines.push(hasCurrentPrimary
+      // A late sample can trail Labor Day by a few days (J41 on Sep 11 2026).
+      ? `Bacteria testing season has ended (Memorial Day–Labor Day); the sample below is ` +
+        `one of the last of the season. Testing resumes around ${resume}.`
+      : `Bacteria testing is OFF-SEASON: James River Watch samples Memorial Day–Labor Day; ` +
+        `results resume around ${resume}. There are no current bacteria results — do not ` +
+        'cite any. After rain or a sewer overflow, assume bacteria are elevated and say to ' +
+        'skip water contact for 3 days.');
+  }
+
   if (input.waterQuality === null) {
     lines.push('No JRA station mapped for this location.');
   } else {
     const { primaryStation, watchStation } = input.waterQuality;
 
     if (!primaryStation) {
-      lines.push('Primary station: no sample within the 14-day recency window (out of season or data unavailable).');
+      lines.push(offSeason
+        ? 'Primary station: no current sample (off-season).'
+        : 'Primary station: no sample within the 14-day recency window (sampling may be delayed).');
     } else {
       const { stationCode, stationName, ecoliCfuPer100ml, enterococciCfuPer100ml, daysOld, freshness, testsEnterococcus } = primaryStation;
       lines.push(`Primary station: ${stationName} (${stationCode})`);

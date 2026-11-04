@@ -270,6 +270,52 @@ export const ACCESS_POINT_STATIONS: Record<string, AccessPointStationConfig> = {
            "Walk corridor.",
   },
 
+  // ── Added 2026-11-03 (cold-season plan, bacteria off-season audit) ────────
+  // Every location with a water-contact activity now maps to its own station
+  // where one exists within ~0.3 mi. These five were unmapped, so they got
+  // no water-quality panel, no bacteria advisories, and fell back to
+  // "no data" verdicts — even though JRA samples right at three of them.
+  // Ancarrow's Landing stays unmapped on purpose (tidal corridor across the
+  // river from J08; thresholds.json no_jra_station).
+
+  'huguenot-flatwater': {
+    slug: 'huguenot-flatwater',
+    primaryStations: [S.J24],
+    distanceMi: 0.27,
+    notes: 'Huguenot Flatwater (J24) — direct name/location match. J24 was previously ' +
+           'only an upstream watch for downtown points; the site itself had no mapping.',
+  },
+
+  'tredegar-rope-swing': {
+    slug: 'tredegar-rope-swing',
+    primaryStations: [S.J20],
+    distanceMi: 0.30,
+    notes: 'Rope Swing at Tredegar (J20) — direct name match. Swim site.',
+  },
+
+  'tredegar-boat-ramp': {
+    slug: 'tredegar-boat-ramp',
+    primaryStations: [S.J20],
+    distanceMi: 0.03,
+    notes: 'Rope Swing at Tredegar (J20) — the "Tredegar Beach" sampling point ~50 ft ' +
+           'downstream of the ramp. Paddle launch.',
+  },
+
+  'chapel-island': {
+    slug: 'chapel-island',
+    primaryStations: [S.J41],
+    distanceMi: 0.13,
+    notes: 'Chapel Island (J41) — direct name/location match. Kayak launch; no swim ' +
+           'activity surfaced (freshwater-tidal boundary).',
+  },
+
+  'dock-street-park': {
+    slug: 'dock-street-park',
+    primaryStations: [S.J41],
+    distanceMi: 0.15,
+    notes: 'Chapel Island (J41) — 0.15 mi, across the Shiplock outflow. Fishing access.',
+  },
+
   'pipeline-trail': {
     slug: 'pipeline-trail',
     primaryStations: [S.J10, S.J41],

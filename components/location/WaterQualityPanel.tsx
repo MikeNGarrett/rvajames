@@ -9,36 +9,35 @@
  *       testsEnterococcus=false → "Not tested at this station"
  *       testsEnterococcus=true, value=null → "Sample pending"
  *       testsEnterococcus=true, value≠null → value + threshold context
+ *   - Season-aware (cold-season plan, 2026-11-03). James River Watch samples
+ *     Memorial Day → Labor Day. Off-season with no current sample, the panel
+ *     is an off-season card ONLY: no value, no Exceeds/Within badge, no
+ *     gauge, no old site note — last season's final reading used to render
+ *     as if it were today's water ("Exceeds VDH limit — 2,419.6" in Nov).
+ *     A late sample within 14 days (J41 on Sep 11) still shows normally.
  */
 
 import type { WaterQualityReading } from '@/lib/queries/water-quality';
 import { HorizontalGauge } from '@/components/ui/HorizontalGauge';
+import { formatSeasonDate, type WaterQualityState } from '@/lib/safety/water-quality-season';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const ECOLI_MAX   = 235;   // VDH single-sample recreational max (CFU/100mL)
 const ENTERO_MAX  = 104;   // VDH single-sample recreational max (CFU/100mL)
-const RECENCY_DAYS = 14;   // readings older than this are treated as off-season/stale
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface Props {
-  reading: WaterQualityReading;
+  /** Latest sample at the mapped station; null when it has never been sampled. */
+  reading: WaterQualityReading | null;
   /** True when the station tests enterococcus (currently always false — all JRA stations E. coli–only). */
   testsEnterococcus: boolean;
+  /** Sampling-season state from waterQualityState() (lib/safety/water-quality-season). */
+  state: WaterQualityState;
 }
 
 // ── Pure helper functions ─────────────────────────────────────────────────────
-
-/** Richmond season for seasonal context messaging. */
-function getSeasonalContext(daysOld: number): 'fresh' | 'off-season' | 'stale' {
-  if (daysOld <= RECENCY_DAYS) return 'fresh';
-  const month = new Date().getMonth() + 1; // 1–12
-  // Off-season: October through May
-  if (month >= 10 || month <= 5) return 'off-season';
-  // June–September but stale
-  return 'stale';
-}
 
 /**
  * Deterministic comparative label for E. coli relative to the running average.
@@ -51,6 +50,15 @@ function comparativeLabel(current: number, average: number): string {
   if (Math.abs(ratio) <= 0.2) return 'near the site average';
   if (ratio <= 0.5) return 'higher than usual';
   return 'much higher than usual';
+}
+
+/** "September 3" (ET) — the off-season card's "last sampled" date. */
+function formatShortDate(date: Date): string {
+  return date.toLocaleDateString('en-US', {
+    timeZone: 'America/New_York',
+    month: 'long',
+    day: 'numeric',
+  });
 }
 
 /**
@@ -102,15 +110,72 @@ function SecondaryStatRow({ label, value }: { label: string; value: string }) {
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-export function WaterQualityPanel({ reading, testsEnterococcus }: Props) {
+function JraAttribution() {
+  return (
+    <p className="text-xs text-text-muted mt-2">
+      Data from{' '}
+      <a
+        href="https://thejamesriver.org/james-river-watch/"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline"
+      >
+        James River Watch<span className="sr-only"> (opens in new tab)</span>
+      </a>.{' '}
+      VDH Bacteria Action Values apply. Recreational water guidance is a single-sample
+      threshold — not a guarantee of safety.
+    </p>
+  );
+}
+
+/**
+ * Off-season card — dates only. Deliberately renders no bacteria value,
+ * badge, gauge, observations or volunteer note from last season.
+ */
+function OffSeasonCard({ reading, state }: { reading: WaterQualityReading | null; state: WaterQualityState }) {
+  return (
+    <section
+      aria-labelledby="wq-heading"
+      className="rounded-xl border border-border bg-surface-raised p-4 mb-4"
+    >
+      <h2
+        id="wq-heading"
+        className="text-sm font-semibold text-text-secondary mb-1 uppercase tracking-wide"
+      >
+        Water Quality
+      </h2>
+      {reading && <p className="text-xs text-text-muted mb-3">{reading.stationName}</p>}
+
+      <div className="rounded-lg bg-surface border border-border p-3 text-sm text-text-secondary">
+        <p className="font-semibold text-text mb-1">Not tested — off-season</p>
+        <p>
+          Bacteria testing runs Memorial Day–Labor Day. Next results around{' '}
+          {formatSeasonDate(state.nextSeasonStart)}.
+          {reading && <> Last sampled {formatShortDate(reading.collectedAt)}.</>}
+        </p>
+        <p className="mt-2">
+          Without testing, assume bacteria are high after rain or a sewer overflow — skip
+          swimming and wading for 3 days afterward.
+        </p>
+      </div>
+
+      <JraAttribution />
+    </section>
+  );
+}
+
+export function WaterQualityPanel({ reading, testsEnterococcus, state }: Props) {
+  // Off-season and nothing current: dates only, never last season's number.
+  if (state.kind === 'off-season') return <OffSeasonCard reading={reading} state={state} />;
+  // In season but this station has never been sampled — nothing to show.
+  if (!reading) return null;
+
   const {
     stationName, organization, collectedAt, daysOld,
     ecoliCfuPer100ml, enterococciCfuPer100ml,
     ecoliAverage, waterTempF, airTempF, turbidity, salinity,
     siteConditions,
   } = reading;
-
-  const seasonContext = getSeasonalContext(daysOld);
 
   return (
     <section
@@ -127,19 +192,8 @@ export function WaterQualityPanel({ reading, testsEnterococcus }: Props) {
         {stationName}
       </p>
 
-      {/* ── Seasonal context messaging ──────────────────────────────────── */}
-      {seasonContext === 'off-season' && (
-        <div className="rounded-lg bg-surface border border-border p-3 mb-4 text-sm text-text-secondary">
-          <p className="font-medium mb-1">Sampling is paused for the season.</p>
-          <p className="text-xs text-text-muted">
-            James River Watch volunteers collect samples on Thursdays between Memorial Day and
-            Labor Day. Last sample: {formatReadingDate(collectedAt)}.
-            Sampling resumes around Memorial Day.
-          </p>
-        </div>
-      )}
-
-      {seasonContext === 'stale' && (
+      {/* ── In-season but late: the latest sample is past the 14-day window ─ */}
+      {state.kind === 'stale-in-season' && (
         <div className="rounded-lg bg-status-caution/10 border border-status-caution/30 p-3 mb-4 text-sm">
           <p className="text-status-caution-fg font-medium">
             Most recent sample is {daysOld} day{daysOld !== 1 ? 's' : ''} old
@@ -289,19 +343,7 @@ export function WaterQualityPanel({ reading, testsEnterococcus }: Props) {
       </p>
 
       {/* ── Attribution ──────────────────────────────────────────────────── */}
-      <p className="text-xs text-text-muted mt-2">
-        Data from{' '}
-        <a
-          href="https://thejamesriver.org/james-river-watch/"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline"
-        >
-          James River Watch<span className="sr-only"> (opens in new tab)</span>
-        </a>.{' '}
-        VDH Bacteria Action Values apply. Recreational water guidance is a single-sample
-        threshold — not a guarantee of safety.
-      </p>
+      <JraAttribution />
     </section>
   );
 }
