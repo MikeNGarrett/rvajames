@@ -23,7 +23,7 @@ import { RichmondConditionsSection } from '@/components/richmond/RichmondConditi
 import { getRichmondConditionsData } from '@/lib/queries/richmond-conditions';
 import { PageContainer } from '@/components/ui/PageContainer';
 import { isStale } from '@/lib/freshness';
-import { severeWeatherStatus } from '@/lib/safety/rules';
+import { coldExposureStatus, severeWeatherStatus } from '@/lib/safety/rules';
 
 interface Props {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
@@ -84,6 +84,8 @@ export default async function Home({ searchParams }: Props) {
   // top-of-page banner regardless of date mode — like the CSO banner, it's a
   // current real-time hazard. Source of truth even if the lazy AI never loads.
   const severeWeather = severeWeatherStatus(data.activeAdvisories);
+  // Winter / cold / frost gate — its own banner, never storm wording.
+  const coldExposure = coldExposureStatus(data.activeAdvisories);
 
   const staleSnapshotAge = data.locations[0]?.snapshotAge ?? null;
   const showStaleWarning = staleSnapshotAge !== null && isStale('usgs', staleSnapshotAge);
@@ -109,6 +111,7 @@ export default async function Home({ searchParams }: Props) {
        */}
       <AlertStack
         severeWeather={severeWeather}
+        cold={coldExposure}
         cso={data.cso}
         ageBucket={ageBucket}
         mode={data.mode}

@@ -1,3 +1,5 @@
+import { classifyAlert, type AlertFamily } from '@/lib/safety/alerts';
+
 interface Advisory {
   id: string;
   kind: string;
@@ -7,21 +9,23 @@ interface Advisory {
 }
 
 /**
- * Advisory kinds that have a DEDICATED top-of-page banner (AlertStack):
- * CSO overflows (CsoBanner) and severe weather — any flood alert, or a
- * high/extreme-severity NWS "general" alert (severe thunderstorm / tornado),
- * which severeWeatherStatus surfaces in SevereWeatherBanner. Excluding these
- * here prevents showing the same alert twice. This banner is the catch-all for
- * advisory types WITHOUT a dedicated banner (e.g. bacterial water quality).
+ * Advisories that have a DEDICATED top-of-page banner in <AlertStack>, by
+ * classified family (lib/safety/alerts — event name, not CAP severity):
+ *   storm / flood / heat   → SevereWeatherBanner (severeWeatherStatus)
+ *   winter / cold / frost  → ColdWeatherBanner   (coldExposureStatus)
+ *   cso                    → CsoBanner
+ * Excluding these prevents showing the same alert twice. Previously a
+ * Moderate "Winter Weather Advisory" or "Cold Weather Advisory" fell through
+ * to this catch-all while a Severe one was assumed to be in the storm
+ * banner. This banner is for everything else (bacterial water quality,
+ * unclassified NWS statements).
  */
+const DEDICATED: ReadonlySet<AlertFamily> = new Set<AlertFamily>([
+  'storm', 'flood', 'heat', 'winter', 'cold', 'frost', 'cso',
+]);
+
 function coveredByDedicatedBanner(a: Advisory): boolean {
-  return (
-    a.kind === 'cso_overflow' ||
-    a.kind === 'flood_watch' ||
-    a.kind === 'flood_warning' ||
-    a.kind === 'flood_advisory' ||
-    (a.kind === 'general' && (a.severity === 'high' || a.severity === 'extreme'))
-  );
+  return DEDICATED.has(classifyAlert(a).family);
 }
 
 export function AdvisoriesBanner({ advisories }: { advisories: Advisory[] }) {

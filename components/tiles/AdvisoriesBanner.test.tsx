@@ -88,3 +88,29 @@ describe('AdvisoriesBanner', () => {
     expect(html).toContain('2 Active Advisories');
   });
 });
+
+describe('AdvisoriesBanner — classified dedup (cold season)', () => {
+  it('excludes winter / cold / frost alerts at any severity (ColdWeatherBanner shows them)', () => {
+    const html = render([
+      makeAdvisory({ id: 'w', kind: 'general', severity: 'moderate', headline: 'Winter Weather Advisory issued January 5 at 3:00AM EST' }),
+      makeAdvisory({ id: 'c', kind: 'general', severity: 'moderate', headline: 'Cold Weather Advisory issued January 20' }),
+      makeAdvisory({ id: 'f', kind: 'general', severity: 'high', headline: 'Freeze Warning issued November 3 at 2:10PM EST' }),
+    ]);
+    expect(html).toBe('');
+  });
+
+  it('excludes a Moderate Heat Advisory (SevereWeatherBanner heat tier shows it)', () => {
+    expect(render([
+      makeAdvisory({ id: 'h', kind: 'general', severity: 'moderate', headline: 'Heat Advisory issued July 20' }),
+    ])).toBe('');
+  });
+
+  it('still shows water-quality and unclassified statements', () => {
+    const html = render([
+      makeAdvisory({ id: 'wq', headline: 'Elevated bacteria at Pony Pasture' }),
+      makeAdvisory({ id: 's', kind: 'general', severity: 'moderate', headline: 'Special Weather Statement issued March 2' }),
+    ]);
+    expect(html).toContain('Elevated bacteria at Pony Pasture');
+    expect(html).toContain('Special Weather Statement');
+  });
+});
