@@ -6,8 +6,12 @@ import { USER_AGENT } from './user-agent';
 
 const NWS_HEADERS = { 'User-Agent': USER_AGENT, Accept: 'application/json' };
 
-// Richmond, VA grid: AKQ office, grid 36,78 (Belle Isle area)
-const NWS_HOURLY_URL = 'https://api.weather.gov/gridpoints/AKQ/36,78/forecast/hourly';
+// Richmond, VA grid: AKQ office, grid 45,76 — the 2.5 km cell containing
+// Belle Isle (api.weather.gov/points/37.5289,-77.4618 → AKQ 45,76, verified
+// 2026-11-03). Until then this read AKQ 36,78, whose cell is centered at
+// 37.589,-77.695 — west of Short Pump, ~14 mi from the river — so the
+// hourly temps, wind and precip described the wrong place.
+const NWS_HOURLY_URL = 'https://api.weather.gov/gridpoints/AKQ/45,76/forecast/hourly';
 // Active alerts — queried PER POINT across the park footprint and unioned.
 // Why not ?area=VA + an areaDesc keyword match: NWS scopes alerts by zone/
 // county UGC codes, and the areaDesc text frequently omits the City of
