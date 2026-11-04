@@ -25,7 +25,7 @@ import { StatusBadge } from '@/components/tiles/StatusBadge';
 import { StaleState } from '@/components/states/Stale';
 import { DisclaimerFooter } from '@/components/legal/DisclaimerFooter';
 import { isStale } from '@/lib/freshness';
-import { coldExposureStatus, severeWeatherStatus } from '@/lib/safety/rules';
+import { severeWeatherStatus } from '@/lib/safety/rules';
 import { AlertStack } from '@/components/banners/AlertStack';
 
 // Always render dynamically — live gauge data and lazy AI generation make static
@@ -108,7 +108,7 @@ export default async function LocationPage({ params, searchParams }: Props) {
   // Metro-wide severe weather applies here too — surface it at the top so a
   // family checking one spot during a watch isn't left to the homepage alone.
   const severeWeather = severeWeatherStatus(location.activeAdvisories);
-  const coldExposure = coldExposureStatus(location.activeAdvisories);
+  const coldExposure = location.coldExposure;
 
   return (
     <NuqsAdapter>

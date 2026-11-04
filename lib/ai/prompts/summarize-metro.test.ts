@@ -407,3 +407,28 @@ describe('buildMetroUserMessage — cold season', () => {
     expect(computeMetroHashForTest(nov3)).not.toBe(computeMetroHashForTest({ ...nov3, ageBucket: 'none' }));
   });
 });
+
+describe('buildMetroUserMessage — Phase 2 day forecast', () => {
+  it('a forecast-driven frost gate includes the day forecast line', () => {
+    const msg = buildMetroUserMessage({
+      ...baseMetroInput,
+      date: '2026-11-20',
+      cold: {
+        tier: 'frost',
+        message: 'Freezing overnight (low 27°F) — rocks, bridges and boardwalks stay slick until they warm up.',
+        detail: 'Forecast low 27°F · high 48°F · feels like 46°F at midday',
+      },
+    });
+    expect(msg).toContain('--- WINTER / COLD (deterministic safety gate, tier: frost) ---');
+    expect(msg).toContain('Day forecast: Forecast low 27°F · high 48°F');
+  });
+
+  it('chilly: no gate block, just a dress-warm forecast line', () => {
+    const msg = buildMetroUserMessage({
+      ...baseMetroInput,
+      cold: { tier: 'chilly', message: '', detail: 'Forecast low 36°F · high 44°F · feels like 41°F at midday' },
+    });
+    expect(msg).not.toContain('WINTER / COLD');
+    expect(msg).toMatch(/Day forecast: .*chilly; suggest warm layers/);
+  });
+});

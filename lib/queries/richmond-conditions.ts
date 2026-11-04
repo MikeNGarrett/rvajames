@@ -32,7 +32,8 @@ import {
 import { coldAirZone } from '@/lib/safety/cold-season';
 import { metroWaterQualityStatus } from '@/lib/safety/water-quality-season';
 import { getAllLatestWaterQualityReadings } from './water-quality';
-import { activityContextFor, buildMetroVerdictContext } from './verdict-context';
+import { activityContextFor, advisoriesForDate, buildMetroVerdictContext } from './verdict-context';
+import { parseWeatherDays } from '@/lib/safety/weather-days';
 import type { AgeBucket } from '@/lib/url-state';
 import { apparentTemperatureF, parseNwsWindMph } from '@/lib/utils/apparent-temp';
 import { wetBulbF, heatStressZone, type HeatStressZone } from '@/lib/utils/wet-bulb';
@@ -84,6 +85,7 @@ export async function getRichmondConditionsData(
   const payload = (snapshot?.payload ?? {}) as {
     periods?:           NwsPeriod[];
     open_meteo_hourly?: OpenMeteoHour[] | null;
+    daily_summary?:     unknown;
   };
   const periods  = payload.periods ?? [];
   const omHours  = payload.open_meteo_hourly ?? [];
@@ -95,9 +97,10 @@ export async function getRichmondConditionsData(
 
   const { data: advisoriesRows } = await supabase
     .from('advisories')
-    .select('kind, severity, headline, location_ids')
+    .select('kind, severity, headline, location_ids, effective_from, effective_to')
     .or(`effective_to.is.null,effective_to.gte.${new Date().toISOString()}`);
-  const advisories = advisoriesRows ?? [];
+  // Only alerts covering today (NWS rows carry their onset).
+  const advisories = advisoriesForDate(advisoriesRows ?? [], date);
 
   // Shared verdict context: water band (reading, else month default), the
   // storm/heat gate and the winter/cold gate — the same one the location
@@ -107,6 +110,7 @@ export async function getRichmondConditionsData(
     date,
     waterTempF: upriver.waterTempF,
     advisories,
+    weatherDays: parseWeatherDays(payload.daily_summary),
   });
   const severeWeather = metroCtx.severe;
 

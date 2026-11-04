@@ -169,6 +169,8 @@ const AlertPropertiesSchema = z.object({
   headline: z.string().nullable(),
   description: z.string().nullable(),
   effective: z.string(),
+  // When the hazard begins (can be hours after `effective`, the issue time).
+  onset: z.string().nullable().optional(),
   expires: z.string().nullable(),
   areaDesc: z.string(),
 });
@@ -294,7 +296,9 @@ export async function runNwsIngestion(): Promise<RunResult> {
         severity:       nwsSeverityToLocal(p.severity),
         headline:       p.headline ?? p.event,
         body:           p.description ?? '',
-        effective_from: p.effective,
+        // Onset, not issue time: a Freeze Warning issued at 3 p.m. for 2 a.m.
+        // belongs to tomorrow's view (advisoriesForDate pins it there).
+        effective_from: p.onset ?? p.effective,
         effective_to:   p.expires ?? null,
         location_ids:   [] as string[],
       };

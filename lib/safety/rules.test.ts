@@ -25,6 +25,7 @@ import {
   type HourlyForecast,
 } from './rules';
 import { resolveWater } from './cold-season';
+import type { WeatherDaySummary } from './weather-days';
 import type { UpstreamCsoSignal } from './upstream-cso';
 
 const SUMMER = '2026-07-15';
@@ -1656,5 +1657,74 @@ describe('riverConditionSummary — season-correct child copy', () => {
       rapidsClass: 'I-II', activeAdvisorySeverity: null, ageBucket: '6-9', waterBand: 'warm',
     });
     expect(r.translation).toMatch(/great for wading/);
+  });
+});
+
+// ─── Cold season Phase 2: the day's forecast joins the alerts ───────────────
+
+describe('coldExposureStatus — alerts + day forecast', () => {
+  const g2 = (headline: string, severity = 'high') => ({ kind: 'general', severity, headline });
+  const day = (over: Partial<WeatherDaySummary> = {}): WeatherDaySummary => ({
+    date: '2026-11-20', lowF: 40, highF: 55, feelsMinF: 36, feelsMaxF: 54,
+    snowfallIn: 0, weatherCode: 3, freezingPrecip: false, snow: false, ...over,
+  });
+
+  it('a hard frost with NO alert now reaches the frost tier (NWS issues none for routine frost)', () => {
+    const r = coldExposureStatus([], day({ lowF: 26, highF: 47 }));
+    expect(r).toMatchObject({ tier: 'frost', kind: 'frost' });
+    expect(r.headlines[0]).toMatch(/Forecast low 26°F/);
+    expect(r.message).not.toMatch(/storm|shelter|lightning/i);
+  });
+
+  it('an alert at the same tier keeps its official wording; the forecast rides along as detail', () => {
+    const r = coldExposureStatus([g2('Freeze Warning issued November 19')], day({ lowF: 27, highF: 46 }));
+    expect(r.tier).toBe('frost');
+    expect(r.headlines[0]).toMatch(/Freeze Warning/);
+    expect(r.detail).toMatch(/low 27°F/);
+  });
+
+  it('the worse of the two wins: below-freezing day beats a frost advisory', () => {
+    const r = coldExposureStatus([g2('Frost Advisory issued Jan 11', 'low')], day({ lowF: 18, highF: 30, feelsMaxF: 24 }));
+    expect(r).toMatchObject({ tier: 'icy', kind: 'winter' });
+    expect(r.headlines).toEqual([expect.stringMatching(/Forecast low 18°F/), 'Frost Advisory issued Jan 11']);
+  });
+
+  it('a winter storm warning still beats a merely frosty forecast', () => {
+    expect(coldExposureStatus([g2('Winter Storm Warning issued Jan 24')], day({ lowF: 28, highF: 40 })).tier).toBe('severe');
+  });
+
+  it('chilly is notes-only: tier chilly, no banner message', () => {
+    expect(coldExposureStatus([], day({ lowF: 36, highF: 44, feelsMaxF: 41 }))).toMatchObject({ tier: 'chilly', message: '' });
+  });
+
+  it('no day summary → alerts only (Phase 1 behavior)', () => {
+    expect(coldExposureStatus([], null).tier).toBe('none');
+  });
+});
+
+describe('cold wording by kind (cards + chips)', () => {
+  const base = {
+    metro: { gageFt: 3 }, advisories: [], locationId: 'x', locationSlug: 'pony-pasture',
+    activitySlugs: ['swim', 'hike', 'rock-hop'], water: water(40, '2027-01-20'),
+  };
+
+  it('bitter-cold icy day reads "Bitter cold", not "Icy"', () => {
+    expect(combinedLocationStatus({ ...base, cold: 'icy', coldKind: 'cold' }))
+      .toMatchObject({ status: 'danger', label: 'Bitter cold' });
+  });
+
+  it('forecast-driven dangerous cold never claims a "Winter warning"', () => {
+    const r = combinedLocationStatus({ ...base, cold: 'severe', coldKind: 'cold' });
+    expect(r).toMatchObject({ status: 'danger', label: 'Dangerous cold' });
+    expect(r.reason).not.toMatch(/warning/i);
+  });
+
+  it('snow / ice keeps the icy wording', () => {
+    expect(combinedLocationStatus({ ...base, cold: 'icy', coldKind: 'winter' }).label).toBe('Icy conditions');
+  });
+
+  it('chilly adds a dress-warm note to trail chips without changing the status', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3, cold: 'chilly' });
+    expect(rwFind(r, 'hiking')).toMatchObject({ status: 'safe', baseReason: 'Chilly — warm layers, no cotton' });
   });
 });

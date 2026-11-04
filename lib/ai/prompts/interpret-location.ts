@@ -109,7 +109,7 @@ export interface InterpretLocationInput {
   /** Deterministic location card status + reason. */
   deterministicStatus?: { status: 'safe' | 'caution' | 'danger' | 'closed'; reason: string };
   /** Winter / cold / frost gate (coldExposureStatus). */
-  cold?: { tier: ColdTier; message: string };
+  cold?: { tier: ColdTier; message: string; detail?: string };
   /** Resolved water band (reading, else month default). */
   water?: { band: WaterBand | null; source: 'reading' | 'season' | 'none' };
   /**

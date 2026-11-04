@@ -1404,7 +1404,11 @@ PART   COLD-SEASON SAFETY MODEL + BACTERIA OFF-SEASON (2026-11-03)
        9bf8055 engine, fa5a8f2 Richmond Conditions, 4caf7de bacteria
        off-season, f5800b0 cold banner, 8d0161c NWS grid AKQ 45,76,
        a779739 AI alignment (+ verification fix). No migration.
-       Phase 2 OPEN.
+       Deployed 2026-11-04 (cec18479); a11y hotfix 68c4058 built, awaiting
+       redeploy.
+       Phase 2 COMMITTED, awaiting deploy (after the a11y hotfix): 4fcdf38
+       daily summary ingest, then the consumers commit (alerts pinned to
+       onset day + forecast-driven frost / icy / severe).
        Plan: docs/cold-season-plan.md. Triggered by the live site calling
        60.3°F water "comfortable for families" with swimming SAFE on Nov 3,
        and by JRA bacteria testing (Memorial Day → Labor Day) having no

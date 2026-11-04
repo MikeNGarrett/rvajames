@@ -5,8 +5,19 @@ import { getActiveStatusMap } from './location-status';
 import { getForecast } from './forecast';
 import { getAllLatestWaterQualityReadings } from './water-quality';
 import type { NoaaAhpsForecastPoint, NoaaAhpsPayload } from '@/lib/ingest/noaa-ahps';
-import { combinedLocationStatus, riverWideActivityStatuses, type SafetyStatus } from '@/lib/safety/rules';
-import { buildMetroVerdictContext, activityContextFor, bacterialAdvisoryAt } from './verdict-context';
+import {
+  combinedLocationStatus,
+  riverWideActivityStatuses,
+  type ColdExposureResult,
+  type SafetyStatus,
+} from '@/lib/safety/rules';
+import {
+  buildMetroVerdictContext,
+  activityContextFor,
+  advisoriesForDate,
+  bacterialAdvisoryAt,
+} from './verdict-context';
+import { getWeatherDays } from './weather-days';
 import { isImmersionActivity } from '@/lib/safety/cold-season';
 import {
   hasCurrentWaterQuality,
@@ -125,7 +136,14 @@ export interface TodayData {
   hasConditions: boolean;
   /** CSO state for the selected date — drives homepage banner (sub-goal 95). */
   cso: CsoState;
+  /**
+   * Winter / cold / frost gate for the date (alerts covering it + the day's
+   * forecast) — drives the cold banner, so it matches the cards and chips.
+   */
+  coldExposure: ColdExposureResult;
 }
+
+const NO_COLD: ColdExposureResult = { tier: 'none', kind: null, headlines: [], message: '' };
 
 /**
  * Thrown by getTodayData when the requested date falls outside the 4-day
@@ -405,7 +423,7 @@ async function getObservedTodayData(
   // Kick off water quality fetch in parallel (it uses its own service client)
   const wqPromise = getAllLatestWaterQualityReadings();
 
-  const [{ data: locations }, { data: advisories }, metroState, statusMap, wqReadings, cso] = await Promise.all([
+  const [{ data: locations }, { data: advisories }, metroState, statusMap, wqReadings, cso, weatherDays] = await Promise.all([
     supabase
       .from('locations')
       .select('id, slug, name, tags, lng')
@@ -414,13 +432,14 @@ async function getObservedTodayData(
       .order('name'),
     supabase
       .from('advisories')
-      .select('id, kind, severity, headline, body, location_ids')
+      .select('id, kind, severity, headline, body, location_ids, effective_from, effective_to')
       .or(`effective_to.is.null,effective_to.gte.${now.toISOString()}`)
       .order('severity', { ascending: false }),
     getMetroRiverState(),
     getActiveStatusMap(now),
     wqPromise,
     computeCsoState(date),
+    getWeatherDays(),
   ]);
 
   if (!locations?.length) {
@@ -428,14 +447,17 @@ async function getObservedTodayData(
       date, ageBucket,
       mode: 'observed', forecastConfidence: null,
       locations: [], activeAdvisories: [], hasConditions: false,
-      cso: EMPTY_CSO_STATE,
+      cso: EMPTY_CSO_STATE, coldExposure: NO_COLD,
     };
   }
 
-  const activeAdvisoryList = (advisories ?? []).map((a) => ({
+  // Only alerts covering this date: NWS rows carry their onset, so a Freeze
+  // Warning for 2 a.m. tomorrow lands on tomorrow, not tonight.
+  const dayAdvisories = advisoriesForDate(advisories ?? [], date);
+  const activeAdvisoryList = dayAdvisories.map((a) => ({
     id: a.id, kind: a.kind, severity: a.severity, headline: a.headline, body: a.body,
   }));
-  const advisoriesForRules = (advisories ?? []).map((a) => ({
+  const advisoriesForRules = dayAdvisories.map((a) => ({
     kind: a.kind, severity: a.severity, headline: a.headline, location_ids: a.location_ids,
   }));
 
@@ -466,7 +488,9 @@ async function getObservedTodayData(
   // state and exposure class are per-location, so verdicts are computed per
   // location below (sharing one context builder with the location page and
   // the metro AI so the three can't drift).
-  const metroCtx = buildMetroVerdictContext({ date, waterTempF: upriverWaterTempF, advisories: advisoriesForRules });
+  const metroCtx = buildMetroVerdictContext({
+    date, waterTempF: upriverWaterTempF, advisories: advisoriesForRules, weatherDays,
+  });
 
   const summarized: LocationSummary[] = locations.map((loc) => {
     const opStatus = statusMap.get(loc.id) ?? null;
@@ -488,6 +512,7 @@ async function getObservedTodayData(
       activitySlugs,
       water:         metroCtx.water,
       cold:          metroCtx.cold.tier,
+      coldKind:      metroCtx.cold.kind,
       operationalStatus: operationalOverride,
       upstreamCso,
     });
@@ -539,6 +564,7 @@ async function getObservedTodayData(
     activeAdvisories: activeAdvisoryList,
     hasConditions: upriverGageFt !== null,
     cso,
+    coldExposure: metroCtx.cold,
   };
 }
 
@@ -552,7 +578,7 @@ async function getForecastTodayData(
   const supabase = await createServerClient('anon');
   const now = new Date();
 
-  const [{ data: locations }, { data: advisories }, forecast, statusMap, cso, metroState] = await Promise.all([
+  const [{ data: locations }, { data: advisories }, forecast, statusMap, cso, metroState, weatherDays] = await Promise.all([
     supabase
       .from('locations')
       .select('id, slug, name, tags, lng')
@@ -563,7 +589,7 @@ async function getForecastTodayData(
     // for a near-future date too (they rarely resolve within 72 h).
     supabase
       .from('advisories')
-      .select('id, kind, severity, headline, body, location_ids')
+      .select('id, kind, severity, headline, body, location_ids, effective_from, effective_to')
       .or(`effective_to.is.null,effective_to.gte.${now.toISOString()}`)
       .order('severity', { ascending: false }),
     getForecast(),
@@ -572,6 +598,7 @@ async function getForecastTodayData(
     // Latest observed water temp — carried forward as the forecast-day proxy
     // for the cold-water gate (AHPS publishes no water temperature).
     getMetroRiverState(),
+    getWeatherDays(),
   ]);
 
   const forecastConfidence = computeConfidence(date, todayIso);
@@ -581,7 +608,7 @@ async function getForecastTodayData(
       date, ageBucket,
       mode: 'forecast', forecastConfidence,
       locations: [], activeAdvisories: [], hasConditions: false,
-      cso: EMPTY_CSO_STATE,
+      cso: EMPTY_CSO_STATE, coldExposure: NO_COLD,
     };
   }
 
@@ -589,10 +616,13 @@ async function getForecastTodayData(
   const forecastPoint = forecast ? pickForecastPoint(forecast, date) : null;
   const upriverGageFt = forecastPoint?.stage_ft ?? null;
 
-  const activeAdvisoryList = (advisories ?? []).map((a) => ({
+  // Only alerts covering this date: NWS rows carry their onset, so a Freeze
+  // Warning for 2 a.m. tomorrow lands on tomorrow, not tonight.
+  const dayAdvisories = advisoriesForDate(advisories ?? [], date);
+  const activeAdvisoryList = dayAdvisories.map((a) => ({
     id: a.id, kind: a.kind, severity: a.severity, headline: a.headline, body: a.body,
   }));
-  const advisoriesForRules = (advisories ?? []).map((a) => ({
+  const advisoriesForRules = dayAdvisories.map((a) => ({
     kind: a.kind, severity: a.severity, headline: a.headline, location_ids: a.location_ids,
   }));
 
@@ -620,6 +650,7 @@ async function getForecastTodayData(
     date,
     waterTempF: metroState.upriver.waterTempF,
     advisories: advisoriesForRules,
+    weatherDays,
   });
 
   const summarized: LocationSummary[] = locations.map((loc) => {
@@ -640,6 +671,7 @@ async function getForecastTodayData(
       activitySlugs,
       water:         metroCtx.water,
       cold:          metroCtx.cold.tier,
+      coldKind:      metroCtx.cold.kind,
       operationalStatus: operationalOverride,
       upstreamCso,
     });
@@ -688,6 +720,7 @@ async function getForecastTodayData(
     activeAdvisories: activeAdvisoryList,
     hasConditions: upriverGageFt !== null,
     cso,
+    coldExposure: metroCtx.cold,
   };
 }
 

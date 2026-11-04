@@ -278,6 +278,22 @@ This is much lighter than the raw NWS gridpoint payload, which is hundreds of KB
 
 **P2.4** Scenarios, then **one deploy** for Phase 2.
 
+**Phase 2 status (2026-11-04):** P2.1–P2.3 implemented and verified locally
+(cron writes `daily_summary`; simulated frost / snow / freezing-rain /
+dangerous-cold days render the expected banner, cards, chips, headline and
+AI). Decisions made while building:
+- "Daylight feels-like" = the day's apparent-temperature **maximum** (a
+  midday figure), so a cold dawn alone never closes the river.
+- Snow counts as icy at ≥ 0.1" (`icySnowfallIn`) or a moderate/heavy snow
+  code; flurries without accumulation don't.
+- Wording follows what set the tier: bitter cold reads "Bitter cold",
+  forecast-driven stay-home reads "Dangerous cold" (never "Winter warning"
+  without a warning).
+- `effective_to` stays `expires` (not `ends`) so a cancelled alert can't
+  linger longer than it does today.
+- Alerts at the same tier as the forecast keep their official wording; the
+  forecast line rides along as detail.
+
 ## Constraints (CLAUDE.md)
 
 - No migrations. `conditions_snapshots.source` and `payload` are free-form.

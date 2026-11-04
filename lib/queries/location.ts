@@ -3,14 +3,24 @@ import type { AgeBucket } from '@/lib/url-state';
 import { getOrGenerate } from '@/lib/ai/get-or-generate';
 import type { InterpretLocationInput, WaterQualityInput } from '@/lib/ai/prompts/interpret-location';
 import { computeWqFreshness } from '@/lib/ai/prompts/interpret-location';
-import { combinedLocationStatus, riverWideActivityStatuses } from '@/lib/safety/rules';
+import {
+  combinedLocationStatus,
+  riverWideActivityStatuses,
+  type ColdExposureResult,
+} from '@/lib/safety/rules';
 import {
   computeLocationActivities,
   type JoinedLocationActivity,
   type LocationActivityVerdict,
 } from '@/lib/safety/location-activities';
 import { getActiveStatusMap } from './location-status';
-import { buildMetroVerdictContext, activityContextFor, bacterialAdvisoryAt } from './verdict-context';
+import {
+  buildMetroVerdictContext,
+  activityContextFor,
+  advisoriesForDate,
+  bacterialAdvisoryAt,
+} from './verdict-context';
+import { getWeatherDays } from './weather-days';
 import {
   hasCurrentWaterQuality,
   samplingSeason,
@@ -94,6 +104,8 @@ export interface LocationDetail {
    * null is equivalent to count === 0.
    */
   upstreamCso: UpstreamCsoSignal | null;
+  /** Winter / cold / frost gate for the date — drives the cold banner. */
+  coldExposure: ColdExposureResult;
 }
 
 const UPRIVER_STATION = '02037500';
@@ -168,6 +180,7 @@ export async function getLocationDetail(
     { data: nwsSnap },
     { data: resourceRows },
     statusMap,
+    weatherDays,
   ] = await Promise.all([
     supabase
       .from('location_activities')
@@ -182,7 +195,7 @@ export async function getLocationDetail(
       .single(),
     supabase
       .from('advisories')
-      .select('id, kind, severity, headline, body, location_ids')
+      .select('id, kind, severity, headline, body, location_ids, effective_from, effective_to')
       .or(`effective_to.is.null,effective_to.gte.${new Date().toISOString()}`),
     supabase
       .from('conditions_snapshots')
@@ -200,6 +213,7 @@ export async function getLocationDetail(
     // closed location read "Good conditions" here while the homepage said
     // closed.
     getActiveStatusMap(new Date()),
+    getWeatherDays(),
   ]);
 
   // Fetch latest snapshot for the upriver gauge
@@ -293,7 +307,9 @@ export async function getLocationDetail(
       }
     : null;
 
-  const scopedAdvisories = (advisories ?? [])
+  // This location's advisories that cover the selected date (NWS rows carry
+  // their onset, so tonight's Freeze Warning belongs to tomorrow).
+  const scopedAdvisories = advisoriesForDate(advisories ?? [], date)
     .filter((a) => a.location_ids.length === 0 || a.location_ids.includes(loc.id));
   const activeAdvisories = scopedAdvisories
     .map((a) => ({ id: a.id, kind: a.kind, severity: a.severity, headline: a.headline, body: a.body }));
@@ -304,6 +320,7 @@ export async function getLocationDetail(
     date,
     waterTempF: snap?.water_temp_f ?? null,
     advisories: scopedAdvisories,
+    weatherDays,
   });
   const opStatus = statusMap.get(loc.id) ?? null;
   const gageFt = snap?.gage_ft ?? null;
@@ -317,6 +334,7 @@ export async function getLocationDetail(
     activitySlugs,
     water:         metroCtx.water,
     cold:          metroCtx.cold.tier,
+    coldKind:      metroCtx.cold.kind,
     operationalStatus: opStatus
       ? { kind: opStatus.kind, reason: opStatus.reason, affects: opStatus.affects }
       : null,
@@ -375,7 +393,7 @@ export async function getLocationDetail(
       // Deterministic severe-weather gate — directs the AI to suppress activity
       // recommendations under an active NWS watch/warning.
       severeWeather: metroCtx.severe,
-      cold: { tier: metroCtx.cold.tier, message: metroCtx.cold.message },
+      cold: { tier: metroCtx.cold.tier, message: metroCtx.cold.message, detail: metroCtx.cold.detail },
       water: { band: metroCtx.water.band, source: metroCtx.water.source },
       // The age-filtered deterministic list — the AI writes notes for exactly
       // these and copies their statuses (enforced again below).
@@ -439,6 +457,7 @@ export async function getLocationDetail(
     })),
     waterQuality,
     upstreamCso,
+    coldExposure: metroCtx.cold,
   };
 }
 

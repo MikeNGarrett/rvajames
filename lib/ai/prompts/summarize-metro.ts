@@ -118,7 +118,7 @@ export interface MetroSummaryInput {
    */
   severeWeather?:          { tier: SevereWeatherTier; message: string };
   /** Winter/cold/frost gate from coldExposureStatus(). */
-  cold?:                   { tier: ColdTier; message: string };
+  cold?:                   { tier: ColdTier; message: string; detail?: string };
   /** Off-season with no current bacteria sample — water contact can't be called safe. */
   waterQualityUntested?:   boolean;
   airTempF:                number | null;

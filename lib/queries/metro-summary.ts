@@ -18,7 +18,8 @@ import {
 import { csoAdvisoryStatus, rapidsClass } from '@/lib/safety/rules';
 import { mergeAiNotes } from '@/lib/ai/verdict-override';
 import { metroWaterQualityStatus } from '@/lib/safety/water-quality-season';
-import { buildMetroVerdictContext } from './verdict-context';
+import { advisoriesForDate, buildMetroVerdictContext } from './verdict-context';
+import { getWeatherDays } from './weather-days';
 import { getAllLatestWaterQualityReadings } from './water-quality';
 
 export type { MetroSummary };
@@ -37,11 +38,11 @@ export async function getMetroSummary(
   const now = new Date();
 
   // Fetch supporting data in parallel
-  const [metroState, advisoriesResult, nwsSnap, activeStatuses, csoState, wqBySlug] = await Promise.all([
+  const [metroState, advisoriesResult, nwsSnap, activeStatuses, csoState, wqBySlug, weatherDays] = await Promise.all([
     getMetroRiverState(),
     supabase
       .from('advisories')
-      .select('headline, severity, location_ids, kind, effective_to')
+      .select('headline, severity, location_ids, kind, effective_from, effective_to')
       .or(`effective_to.is.null,effective_to.gte.${now.toISOString()}`),
     supabase
       .from('conditions_snapshots')
@@ -56,9 +57,11 @@ export async function getMetroSummary(
     // from the cso_outfalls.current_overflow=true live signal.
     computeCsoState(date),
     getAllLatestWaterQualityReadings(),
+    getWeatherDays(),
   ]);
 
-  const advisories = advisoriesResult.data ?? [];
+  // Only alerts covering this date (NWS rows carry their onset).
+  const advisories = advisoriesForDate(advisoriesResult.data ?? [], date);
   const metroAdvisories = advisories.filter((a) => a.location_ids.length === 0);
   const activeHeadlines = metroAdvisories.map((a) => a.headline);
 
@@ -68,6 +71,7 @@ export async function getMetroSummary(
     date,
     waterTempF: metroState.upriver.waterTempF,
     advisories,
+    weatherDays,
   });
   const severeWeather = ctx.severe;
 
@@ -134,7 +138,7 @@ export async function getMetroSummary(
     metroState,
     activeAdvisoryHeadlines: activeHeadlines,
     severeWeather:         { tier: severeWeather.tier, message: severeWeather.message },
-    cold:                  { tier: ctx.cold.tier, message: ctx.cold.message },
+    cold:                  { tier: ctx.cold.tier, message: ctx.cold.message, detail: ctx.cold.detail },
     waterQualityUntested,
     airTempF:              nwsSnap.data?.air_temp_f ?? null,
     mode,

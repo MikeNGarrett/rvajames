@@ -20,12 +20,16 @@ import {
 } from '@/lib/safety/rules';
 import { samplingSeason } from '@/lib/safety/water-quality-season';
 import { advisoryAppliesTo } from '@/lib/safety/alerts';
+import { advisoryCoversDate, type AdvisoryWindow } from '@/lib/safety/advisory-window';
+import { weatherDayFor, type WeatherDaySummary } from '@/lib/safety/weather-days';
 
 export interface MetroVerdictContext {
   date:   string;
   water:  ResolvedWater;
   severe: SevereWeatherResult;
   cold:   ColdExposureResult;
+  /** The day's forecast summary (Open-Meteo daily), null when unavailable. */
+  day:    WeatherDaySummary | null;
   /** True outside the Memorial Day → Labor Day bacteria-sampling season. */
   offSeason: boolean;
 }
@@ -34,19 +38,33 @@ export interface MetroVerdictContext {
  * @param waterTempF the latest OBSERVED water temp — for forecast days too;
  *   water temperature moves slowly over 1–3 days, and a null here would
  *   silently drop the cold-water gate.
+ * @param advisories already narrowed to the date (advisoriesForDate).
+ * @param weatherDays the stored daily summaries; the date's entry is used.
  */
 export function buildMetroVerdictContext(args: {
   date: string;
   waterTempF: number | null;
   advisories: SevereWeatherAdvisoryInput[];
+  weatherDays?: WeatherDaySummary[];
 }): MetroVerdictContext {
+  const day = weatherDayFor(args.weatherDays ?? [], args.date);
   return {
     date:      args.date,
     water:     resolveWater(args.waterTempF, args.date),
     severe:    severeWeatherStatus(args.advisories),
-    cold:      coldExposureStatus(args.advisories),
+    cold:      coldExposureStatus(args.advisories, day),
+    day,
     offSeason: !samplingSeason(args.date).inSeason,
   };
+}
+
+/**
+ * The advisories that cover a Richmond calendar date. NWS alerts carry their
+ * onset as effective_from, so tonight's Freeze Warning lands on tomorrow's
+ * view; every page query loads "active now" rows and narrows them here.
+ */
+export function advisoriesForDate<T extends AdvisoryWindow>(advisories: T[], dateIso: string): T[] {
+  return advisories.filter((a) => advisoryCoversDate(a, dateIso));
 }
 
 /**
@@ -77,6 +95,7 @@ export function activityContextFor(
     waterQualityUntested: metro.offSeason && !(opts.hasCurrentWaterQuality ?? false),
     severeWeather:     metro.severe.tier,
     cold:              metro.cold.tier,
+    coldKind:          metro.cold.kind,
     exposureClass:     locationExposureClass(opts.locationSlug, opts.activitySlugs),
   };
 }

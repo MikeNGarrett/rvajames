@@ -22,6 +22,7 @@ import {
   type WaterBand,
 } from './cold-season';
 import { combineVerdicts, reasonsAt, ACTIVITY_ORDER, LOCATION_ORDER, type Contribution } from './combine';
+import { coldSignalForDay, type WeatherDaySummary } from './weather-days';
 
 /**
  * SafetyStatus includes 'closed' for locations that are operationally
@@ -129,6 +130,28 @@ export type ActivityVerdictStatus = 'safe' | 'caution' | 'deny';
  */
 export type ColdTier = 'none' | 'watch' | 'chilly' | 'frost' | 'icy' | 'severe';
 
+/** What drove the cold tier: snow/ice, wind chill / bitter cold, or frost. */
+export type ColdKind = 'winter' | 'cold' | 'frost' | null;
+
+/**
+ * Wording for the stay-home and stay-away tiers. "Winter warning" only when
+ * the tier is about snow/ice; a bitter-cold day (an Extreme Cold Warning or a
+ * forecast feels-like ≤ 10/20°F) says cold, not ice.
+ */
+function coldCopy(kind: ColdKind | undefined) {
+  const cold = kind === 'cold';
+  return {
+    severeLabel:    cold ? 'Dangerous cold' : 'Winter warning',
+    severeCard:     cold
+      ? 'Dangerous cold — stay home and away from the river today'
+      : 'Winter warning in effect — stay home and away from the river today',
+    severeActivity: cold ? 'Dangerous cold — stay home today' : 'Winter warning in effect — stay home today',
+    icyLabel:       cold ? 'Bitter cold' : 'Icy conditions',
+    icyCard:        cold ? 'Bitter cold — stay away from the river area today' : 'Icy — stay away from the river area today',
+    icyPaved:       cold ? 'Bitter cold — paved paths only, keep it short' : 'Icy patches — paved paths only, with care',
+  };
+}
+
 /** How exposed a location is when it's icy: rocks/banks, unpaved trail, or paved walk. */
 export type ExposureClass = 'river-edge' | 'trail' | 'paved';
 
@@ -156,6 +179,8 @@ export interface ActivityContext {
   severeWeather:     SevereWeatherTier;
   /** Winter/cold gate from coldExposureStatus(). */
   cold:              ColdTier;
+  /** What set the cold tier — picks the wording (icy vs bitter cold, warning vs forecast). */
+  coldKind?:         ColdKind;
   /** Defaults to 'river-edge' (most conservative) when unknown. */
   exposureClass?:    ExposureClass;
 }
@@ -207,17 +232,18 @@ function coldWaterContributions(slug: string, ctx: ActivityContext): AC[] {
 
 function exposureContributions(slug: string, ctx: ActivityContext): AC[] {
   const cls = ctx.exposureClass ?? 'river-edge';
+  const copy = coldCopy(ctx.coldKind);
   switch (ctx.cold) {
     case 'severe':
-      return [{ status: 'deny', source: 'winter', reason: 'Winter warning in effect — stay home today' }];
+      return [{ status: 'deny', source: 'winter', reason: copy.severeActivity }];
     case 'icy':
       if (slug === 'rock-climbing') {
-        return [{ status: 'deny', source: 'exposure', reason: 'Icy rock — no climbing today' }];
+        return [{ status: 'deny', source: 'exposure', reason: ctx.coldKind === 'cold' ? 'Bitter cold — no climbing today' : 'Icy rock — no climbing today' }];
       }
       if (LAND_SLUGS.has(slug) && cls === 'paved') {
-        return [{ status: 'caution', source: 'exposure', reason: 'Icy patches — paved paths only, with care' }];
+        return [{ status: 'caution', source: 'exposure', reason: copy.icyPaved }];
       }
-      return [{ status: 'deny', source: 'exposure', reason: 'Icy — stay away from the river area today' }];
+      return [{ status: 'deny', source: 'exposure', reason: copy.icyCard }];
     case 'frost':
       if (slug === 'rock-hopping' || slug === 'rock-hop') {
         return [{ status: 'deny', source: 'exposure', reason: 'Frost — rocks stay slick until they warm up' }];
@@ -233,6 +259,12 @@ function exposureContributions(slug: string, ctx: ActivityContext): AC[] {
       }
       if (slug === 'fishing' || slug === 'beach-access') {
         return [{ status: 'caution', source: 'exposure', reason: 'Frost — edges stay slick until they warm up' }];
+      }
+      return [];
+    case 'chilly':
+      // Notes only — no status change: the trail is fine, dress for it.
+      if (LAND_SLUGS.has(slug) || slug === 'fishing') {
+        return [{ status: 'safe', source: 'exposure', reason: 'Chilly — warm layers, no cotton' }];
       }
       return [];
     default:
@@ -464,6 +496,7 @@ export interface LocationStatusInput {
   activitySlugs:  string[];
   water:          ResolvedWater;
   cold?:          ColdTier;
+  coldKind?:      ColdKind;
   operationalStatus?: OperationalStatusOverride | null;
   upstreamCso?:   UpstreamCsoSignal | null;
 }
@@ -590,14 +623,15 @@ export function combinedLocationStatus(input: LocationStatusInput): CombinedStat
 
   // 7. Near-river exposure (winter/cold/frost)
   const exposure = locationExposureClass(locationSlug, activitySlugs);
+  const copy = coldCopy(input.coldKind);
   switch (input.cold ?? 'none') {
     case 'severe':
-      c.push({ status: 'danger', source: 'winter', reason: 'Winter warning in effect — stay home and away from the river today', label: 'Winter warning' });
+      c.push({ status: 'danger', source: 'winter', reason: copy.severeCard, label: copy.severeLabel });
       break;
     case 'icy':
       c.push(exposure === 'paved'
-        ? { status: 'caution', source: 'exposure', reason: 'Icy patches — paved paths only, with care', label: 'Icy conditions' }
-        : { status: 'danger', source: 'exposure', reason: 'Icy — stay away from the river area today', label: 'Icy conditions' });
+        ? { status: 'caution', source: 'exposure', reason: copy.icyPaved, label: copy.icyLabel }
+        : { status: 'danger', source: 'exposure', reason: copy.icyCard, label: copy.icyLabel });
       break;
     case 'frost':
       if (exposure === 'river-edge') {
@@ -1095,16 +1129,25 @@ export interface ColdExposureResult {
   tier:      ColdTier;
   /** What drove the tier: winter (snow/ice), cold (wind chill), or frost. */
   kind:      'winter' | 'cold' | 'frost' | null;
-  /** Headlines of the alerts behind the tier, most severe first. */
+  /**
+   * Headlines of the alerts behind the tier, most severe first. When the
+   * forecast (not an alert) set the tier, its forecast line leads.
+   */
   headlines: string[];
   /** Family-facing single line for the banner. Empty when tier === 'none'. */
   message:   string;
+  /** Forecast line for the day ("Forecast low 27°F · high 48°F …"), '' without a day summary. */
+  detail?:   string;
 }
 
+const COLD_TIER_RANK: Record<ColdTier, number> = {
+  none: 0, chilly: 1, watch: 2, frost: 3, icy: 4, severe: 5,
+};
+
 /**
- * Near-river winter/cold gate. Phase 1 reaches the tiers from NWS winter,
- * cold and frost alerts; Phase 2 adds the daily weather summary (overnight
- * low, daylight feels-like, snow/ice) — see docs/cold-season-plan.md.
+ * Near-river winter/cold gate: the worse of the NWS winter / cold / frost
+ * alerts covering the day and the day's forecast (lib/safety/weather-days:
+ * overnight low, midday feels-like, snow, freezing rain).
  *
  *   severe — Winter Storm / Ice Storm / Blizzard / Snow Squall / Extreme
  *            Cold Warning: stay home, every location.
@@ -1113,7 +1156,33 @@ export interface ColdExposureResult {
  *   frost  — Freeze / Frost alerts: rocks and decks slick until they warm up.
  *   watch  — Winter Storm / Extreme Cold Watch: banner only.
  */
-export function coldExposureStatus(advisories: SevereWeatherAdvisoryInput[]): ColdExposureResult {
+export function coldExposureStatus(
+  advisories: SevereWeatherAdvisoryInput[],
+  day?: WeatherDaySummary | null,
+): ColdExposureResult {
+  const fromAlerts = coldExposureFromAlerts(advisories);
+  const signal = coldSignalForDay(day ?? null);
+  if (!signal) return fromAlerts;
+  // An alert at the same tier wins (official wording); the forecast line
+  // rides along as detail.
+  if (COLD_TIER_RANK[signal.tier] <= COLD_TIER_RANK[fromAlerts.tier]) {
+    return { ...fromAlerts, detail: signal.detail };
+  }
+  return {
+    tier:      signal.tier,
+    kind:      signal.kind,
+    headlines: [...(signal.detail ? [signal.detail] : []), ...fromAlerts.headlines],
+    message:   signal.message,
+    detail:    signal.detail,
+  };
+}
+
+/**
+ * Tier from NWS winter / cold / frost alerts alone (Phase 1). Phase 2 adds
+ * the day's forecast in coldExposureStatus — NWS issues no alert for an
+ * ordinary hard frost or a below-freezing day.
+ */
+function coldExposureFromAlerts(advisories: SevereWeatherAdvisoryInput[]): ColdExposureResult {
   const severe: { headline: string; kind: 'winter' | 'cold' }[] = [];
   const icy: { headline: string; kind: 'winter' | 'cold' }[] = [];
   const frost: string[] = [];

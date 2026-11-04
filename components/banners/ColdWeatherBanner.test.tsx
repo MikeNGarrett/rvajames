@@ -73,3 +73,19 @@ describe('AlertStack — storm > winter > CSO', () => {
     expect(html).toMatch(/Freezing temperatures/);
   });
 });
+
+describe('ColdWeatherBanner — forecast-driven (Phase 2)', () => {
+  it('a hard frost with no NWS alert still shows the amber banner with the forecast line', () => {
+    const html = renderToStaticMarkup(
+      <ColdWeatherBanner
+        result={coldExposureStatus([], {
+          date: '2026-11-20', lowF: 26, highF: 47, feelsMinF: 20, feelsMaxF: 45,
+          snowfallIn: 0, weatherCode: 1, freezingPrecip: false, snow: false,
+        })}
+      />,
+    );
+    expect(html).toContain('bg-status-caution');
+    expect(html).toContain('Freezing overnight (low 26°F)');
+    expect(html).toContain('Forecast low 26°F · high 47°F');
+  });
+});

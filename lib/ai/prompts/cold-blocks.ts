@@ -19,13 +19,21 @@ const COLD_DIRECTIVE: Partial<Record<ColdTier, string>> = {
 };
 
 /** "--- WINTER / COLD ---" block, or nothing when there's no winter gate. */
-export function coldGateLines(cold: { tier: ColdTier; message: string } | undefined): string[] {
+export function coldGateLines(
+  cold: { tier: ColdTier; message: string; detail?: string } | undefined,
+): string[] {
   if (!cold) return [];
   const directive = COLD_DIRECTIVE[cold.tier];
-  if (!directive) return [];
+  if (!directive) {
+    // 'chilly' (midday feels ≤ 45°F): no gate, but the forecast shapes prep.
+    return cold.tier === 'chilly' && cold.detail
+      ? [`Day forecast: ${cold.detail} — chilly; suggest warm layers (no cotton).`, '']
+      : [];
+  }
   return [
     `--- WINTER / COLD (deterministic safety gate, tier: ${cold.tier}) ---`,
     cold.message,
+    ...(cold.detail ? [`Day forecast: ${cold.detail}`] : []),
     'DIRECTIVE: Winter / cold / freeze conditions — NOT storm weather. Never mention lightning, ' +
       `thunderstorms, flash flooding or "seek shelter". ${directive}`,
     '',
