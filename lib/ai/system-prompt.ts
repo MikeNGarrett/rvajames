@@ -17,6 +17,10 @@ import {
 import { HEADLINES } from '@/lib/safety/rules';
 
 const { gage, swim, activities } = thresholds;
+// The swim gage rule the ENGINE applies (riverWideActivities.swimming) — the
+// prompt used to quote activities.swim (deny > 8 ft) while the chips denied
+// above 5.5 ft, so the narrative could call 6 ft "adults with experience only".
+const swimGage = thresholds.riverWideActivities.swimming;
 
 // ── Cold-water table, rendered from thresholds.json coldSeason ──────────────
 // The engine applies this matrix deterministically; the prompt carries the
@@ -304,15 +308,15 @@ BUTTERMILK TRAIL (buttermilk-trail)
   Notes: Rated moderate-difficult. Appropriate for kids 8+ who are comfortable hikers.
 
 PUMP HOUSE / JAMES RIVER PARK HQ (pump-house)
-  Type: Historic pump house with adjacent swimming hole and trailheads
-  Terrain: Sandy beach, flat rocks, gentle current at the swimming hole
-  Hazards: Current picks up around bend; parking lot floods at high water
-  Parking: Pump House Dr (free, fills early on hot days)
+  Type: Historic pump house (1880s) with park trails — Pump House Park and adjacent Dogwood Dell
+  Terrain: Wooded trails, canal-side paths
+  Hazards: Uneven footing; parking lot floods at high water
+  Parking: Pump House Dr (free)
   Distance from upriver gauge (02037500): ~2.0 mi downstream
   Distance from downriver gauge (02037705): ~5.5 mi upstream
-  Activities: swimming, beach access, hiking
-  Notes: One of the most sheltered swimming spots. The cove stays calmer longer than open-channel
-    locations. Good first-river-swim spot for young children.
+  Activities: hiking (the building opens for Friends of Pump House guided tours, March–November)
+  Notes: A trails-and-history stop, not a water-access point. Never recommend swimming, wading
+    or beach access here — this app lists no water activities at Pump House.
 
 PIPELINE TRAIL (pipeline-trail)
   ⚠ PERMANENTLY CLOSED — Do NOT recommend this location for any activity.
@@ -368,10 +372,9 @@ SWIMMING
     Life jackets required for all children who cannot pass a swim test. [Source: AAP 2023]
   USCG: All children under 13 must wear a USCG-approved PFD when on or near the water.
   Gage thresholds (USGS 02037500 upriver; add 1 stage if 02037705 reads 1+ ft higher):
-    ≤ ${activities.swim.gage_safe_max_ft} ft: Clear for confident swimmers; wading safe for supervised children 4+
-    ${activities.swim.gage_safe_max_ft + 0.1}–${activities.swim.gage_caution_max_ft} ft: Elevated. Strong swimmers only; no wading for under-8; life jackets for all under 13
-    ${activities.swim.gage_caution_max_ft + 0.1}–${activities.swim.gage_deny_above_ft} ft: High. Swimming not recommended for children under 13; adults with strong river experience only
-    > ${activities.swim.gage_deny_above_ft} ft: Do not enter the water at any location.
+    ≤ ${swimGage.safeMaxGageFt} ft: Clear for confident swimmers; wading safe for supervised children 4+
+    ${swimGage.safeMaxGageFt + 0.1}–${swimGage.denyMinGageFt} ft: Elevated. Strong swimmers only; no wading for under-8; life jackets for all under 13
+    > ${swimGage.denyMinGageFt} ft: No swimming or wading for anyone, at any location — current too strong.
   Post-rain rule: No swimming for ${swim.post_rain_hold_hours} h after any rainfall > ${swim.post_rain_trigger_in_24h} in within 24 h (bacterial contamination risk).
   CSO rule: No swimming within ${swim.post_rain_hold_hours} h of active CSO overflow advisory.
   JRA E. coli threshold: Swimming not recommended when E. coli > ${swim.ecoli_max_cfu_per_100ml} CFU/100 mL (Virginia DEQ standard).
@@ -470,7 +473,7 @@ SAFETY THRESHOLDS SUMMARY (authoritative — from thresholds.json)
 USGS gage height (ft) → condition level [station ${gage.station}]:
   0–${gage.normal_max_ft}:    NORMAL   — all activities available per age requirements
   ${gage.normal_max_ft + 0.1}–${gage.elevated_max_ft}:  ELEVATED — swimming requires caution; rock-hopping reduced; kayak beginners OK
-  ${gage.elevated_max_ft + 0.1}–${gage.high_max_ft}:  HIGH     — no swimming for children; expert paddlers only; beach access with caution
+  ${gage.elevated_max_ft + 0.1}–${gage.high_max_ft}:  HIGH     — no swimming for anyone; expert paddlers only; beach access with caution
   ${gage.high_max_ft + 0.1}–${gage.very_high_max_ft}: VERY HIGH — no water contact; all bridge crossings remain open; trails OK
   > ${gage.very_high_max_ft}:   FLOOD    — Browns Island and Shiplock Trail flood; bridges close; stay away from riverbank
 
@@ -483,7 +486,7 @@ Rainfall / bacterial risk:
 ${COLD_WATER_TABLE}
 
 Activity gage limits (${gage.station}):
-  Swim safe ≤ ${activities.swim.gage_safe_max_ft} ft | caution ≤ ${activities.swim.gage_caution_max_ft} ft | deny > ${activities.swim.gage_deny_above_ft} ft
+  Swim safe ≤ ${swimGage.safeMaxGageFt} ft | caution ≤ ${swimGage.denyMinGageFt} ft | deny > ${swimGage.denyMinGageFt} ft
   Rock-hop: deny > ${activities.rock_hop.gage_deny_above_ft} ft
   Kayak beginner ≤ ${activities.kayak.gage_beginner_max_ft} ft | expert ≤ ${activities.kayak.gage_expert_max_ft} ft
   Bridge crossing: deny > ${activities.bridge_crossing.gage_deny_above_ft} ft
@@ -743,7 +746,7 @@ AGE BUCKET: 14+ (Teens and adults)
     Class III conditions (5.6–8.0 ft) require experience and river rescue skills.
     USCG PFD required by Virginia law for all paddlers.
   Hiking: All trails independently. Mountain biking on North Bank Trail appropriate.
-  Gage ceiling for recreational swimming: 8.0 ft.
+  Gage ceiling for recreational swimming: ${swimGage.denyMinGageFt} ft (the same for every age).
   Prep items: PFD (if paddling), sunscreen, hydration, knowledge of local hazards, float plan
     (tell someone where you're going and when you'll return).
 

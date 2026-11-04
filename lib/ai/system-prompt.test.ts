@@ -35,4 +35,17 @@ describe('SYSTEM_PROMPT — cold-season model (2026-11-03)', () => {
     expect(SYSTEM_PROMPT).toContain('deterministic_activities');
     expect(SYSTEM_PROMPT).toContain('Copy deterministic_location_status');
   });
+
+  it('quotes the swim gage rule the engine applies (deny above 5.5 ft, not 8)', () => {
+    expect(SYSTEM_PROMPT).toContain('Swim safe ≤ 4 ft | caution ≤ 5.5 ft | deny > 5.5 ft');
+    expect(SYSTEM_PROMPT).not.toMatch(/adults with strong river experience only/);
+    expect(SYSTEM_PROMPT).not.toMatch(/Gage ceiling for recreational swimming: 8/);
+  });
+
+  it('never presents Pump House as a swim spot (it lists hiking only)', () => {
+    const i = SYSTEM_PROMPT.indexOf('PUMP HOUSE / JAMES RIVER PARK HQ');
+    const block = SYSTEM_PROMPT.slice(i, SYSTEM_PROMPT.indexOf('PIPELINE TRAIL', i));
+    expect(block).not.toMatch(/swimming hole|first-river-swim|Activities: swimming/);
+    expect(block).toMatch(/Never recommend swimming/);
+  });
 });

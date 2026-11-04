@@ -82,6 +82,7 @@ import type {
 } from '@/lib/safety/rules';
 import type { HeatStressZone } from '@/lib/utils/wet-bulb';
 import type { ColdAirZone } from '@/lib/safety/cold-season';
+import { formatWaterTempF } from '@/lib/safety/cold-season';
 import type { AgeBucket } from '@/lib/url-state';
 
 /** Deterministic data slice consumed by the section (built server-side). */
@@ -184,7 +185,7 @@ export function RichmondConditionsSection({ date, ageBucket, data }: Props) {
           <div className="flex items-center gap-1.5">
             <span aria-hidden="true">💧</span>
             <dt className="sr-only">Water temperature</dt>
-            <dd>Water {data.waterTempF.toFixed(0)}°F</dd>
+            <dd>Water {formatWaterTempF(data.waterTempF)}</dd>
           </div>
         )}
         {data.waterQualityStatus !== null && (

@@ -20,6 +20,7 @@
 
 import type { SwimTodayResult } from '@/lib/safety/rules';
 import { AGE_BUCKET_LABELS, type AgeBucket } from '@/lib/url-state';
+import { formatWaterTempF } from '@/lib/safety/cold-season';
 
 interface Props {
   result: SwimTodayResult;
@@ -109,7 +110,7 @@ export function SwimTodayTile({ result, waterTempF, ageBucket }: Props) {
         // text-secondary, not text-muted: muted is only AA on white and drops
         // to 4.18:1 on the danger-subtle tint (avoid state).
         <p className="text-xs text-text-secondary">
-          Water {waterTempF.toFixed(0)}°F
+          Water {formatWaterTempF(waterTempF)}
         </p>
       )}
     </div>
