@@ -2,6 +2,10 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { DisclaimerFooter } from '@/components/legal/DisclaimerFooter';
 import { PageContainer } from '@/components/ui/PageContainer';
+import thresholds from '@/lib/safety/thresholds.json';
+
+/** Overflow advisory window (thresholds.cso.swim_hold_hours). */
+const CSO_HOLD_HOURS = thresholds.cso.swim_hold_hours;
 
 export const metadata: Metadata = {
   title: 'Safety Resources — RVA James',
@@ -122,7 +126,7 @@ export default function SafetyPage() {
             <p className="font-semibold text-text mb-1">Richmond DPU — CSO Advisories</p>
             <p className="text-sm text-text-secondary mb-2">
               Combined sewer overflow notifications. After heavy rain, sewer overflows increase
-              bacterial levels. We recommend no swimming for 48 hours after any active CSO advisory.
+              bacterial levels. We recommend no swimming for {CSO_HOLD_HOURS} hours after any active CSO advisory.
             </p>
             <a
               href="https://www.rva.gov/public-utilities/combined-sewer-overflow-advisory"
@@ -167,8 +171,9 @@ export default function SafetyPage() {
             Bacterial levels in the James — particularly E.&nbsp;coli and enterococcus — spike
             after a CSO event and take time to return to safe levels. Richmond DPU and the James
             River Association both recommend avoiding water contact for at least 48 hours after a
-            known overflow. That&rsquo;s why this site shows an advisory window extending 48 hours
-            from the most recent observed discharge, even if the overflow has already stopped. When
+            known overflow, and the Virginia Department of Health&rsquo;s guidance is 3 days. This
+            site uses the longer window: an advisory extends {CSO_HOLD_HOURS} hours from the most
+            recent observed discharge, even if the overflow has already stopped. When
             a site is still actively discharging, the window keeps extending so it always reflects
             the full expected recovery time.
           </p>

@@ -5,7 +5,9 @@ import { CsoBadge } from './CsoBadge';
 describe('CsoBadge', () => {
   it('renders the aria-label and title for screen readers and tooltips', () => {
     const html = renderToStaticMarkup(<CsoBadge />);
-    expect(html).toContain('aria-label="CSO event upstream in past 48 hours"');
+    expect(html).toContain('aria-label="CSO event upstream in past 72 hours"');
+    // aria-label on a <span> needs a role (axe aria-prohibited-attr).
+    expect(html).toContain('role="img"');
     expect(html).toContain('title="Upstream sewer overflow');
   });
 

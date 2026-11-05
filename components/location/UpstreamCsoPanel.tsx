@@ -6,7 +6,7 @@
  * upstreamCso is null.
  *
  * Copy is mode-aware (observed vs. forecast) and age-bucket-aware:
- *   observed: "{N} sewer overflow{s} upstream of this location in the past 48 hours."
+ *   observed: "{N} sewer overflow{s} upstream of this location in the past 72 hours."
  *             + action line that varies by age bucket.
  *   forecast: "{N} sewer overflow advisor{y/ies} from upstream will still be in
  *             effect on {selectedDate-formatted}." + action line.
@@ -27,6 +27,10 @@
 import type { UpstreamCsoSignal } from '@/lib/safety/upstream-cso';
 import type { AgeBucket } from '@/lib/url-state';
 import { formatSelectedDate } from '@/lib/utils/date-tz';
+import thresholds from '@/lib/safety/thresholds.json';
+
+/** The advisory window the upstream query uses (thresholds.cso.swim_hold_hours). */
+const CSO_HOLD_HOURS = thresholds.cso.swim_hold_hours;
 
 interface Props {
   upstreamCso: UpstreamCsoSignal;
@@ -67,7 +71,7 @@ function buildCsoCopy(
 
   // observed mode
   const overflow = `${count} sewer overflow${count !== 1 ? 's' : ''}`;
-  return `${overflow} upstream of this location in the past 48 hours. ${actionLine}`;
+  return `${overflow} upstream of this location in the past ${CSO_HOLD_HOURS} hours. ${actionLine}`;
 }
 
 export function UpstreamCsoPanel({ upstreamCso, mode, ageBucket, selectedDate }: Props) {
