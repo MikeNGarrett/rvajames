@@ -665,6 +665,10 @@ export type Database = {
     }
     Functions: {
       daily_ai_spend_usd: { Args: { day_start: string }; Returns: number }
+      prune_conditions_snapshots: {
+        Args: { p_source: string; p_older_than: string; p_max_rows?: number }
+        Returns: number
+      }
     }
     Enums: {
       advisory_kind:

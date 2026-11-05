@@ -50,12 +50,154 @@ const UsgsResponseSchema = z.object({
   }),
 });
 
-function latestNumeric(series: z.infer<typeof TimeSeriesSchema>): number | null {
+type UsgsResponse = z.infer<typeof UsgsResponseSchema>;
+type TimeSeries = z.infer<typeof TimeSeriesSchema>;
+
+/**
+ * One latest reading exactly as USGS reported it, kept in the snapshot
+ * payload as the provenance of the typed columns. Raw units: 00010 is °C.
+ * `at` is the USGS observation time (site-local offset), NOT our fetch time —
+ * fetched_at keeps advancing even when a gauge stops reporting, so this is
+ * the only stored record of how old the reading behind a row really was.
+ */
+interface UsgsReading {
+  site: string;
+  param: string;
+  /** null when USGS sent its no-data sentinel (-999999) or a non-number */
+  value: number | null;
+  at: string;
+}
+
+/**
+ * What a source='usgs' conditions_snapshots row stores in `payload`.
+ *
+ * Until 2026-11 each row stored the whole raw response (all stations, 24 h of
+ * 15-minute values: ~69 kB of JSON, ~12.6 kB compressed, twice per run),
+ * which grew the database ~65 MB/month. No reader ever used it — every query
+ * reads the typed columns (gage_ft, discharge_cfs, water_temp_f, fetched_at).
+ * Legacy rows hold either that raw response (top-level "value" key) or '{}'
+ * after the one-time cleanup in supabase/manual/.
+ */
+interface UsgsSnapshotPayload {
+  format: 'usgs-latest-v1';
+  /** The gauge station this row describes. */
+  site: string;
+  /**
+   * The readings behind this row's typed columns: the station's own series,
+   * plus the temperature-proxy station's 00010 when water_temp_f came from it.
+   */
+  readings: UsgsReading[];
+}
+
+export interface UsgsSnapshotRow {
+  location_id: string;
+  source: 'usgs';
+  payload: UsgsSnapshotPayload;
+  gage_ft: number | null;
+  discharge_cfs: number | null;
+  water_temp_f: number | null;
+}
+
+interface GaugeLocation {
+  id: string;
+  usgs_station_id: string | null;
+}
+
+function latestReading(series: TimeSeries, site: string, param: string): UsgsReading | null {
   const values = series.values[0]?.value;
   if (!values?.length) return null;
   const last = values[values.length - 1];
   const n = parseFloat(last.value);
-  return isNaN(n) || last.value === '-999999' ? null : n;
+  return {
+    site,
+    param,
+    value: isNaN(n) || last.value === '-999999' ? null : n,
+    at: last.dateTime,
+  };
+}
+
+const celsiusToF = (c: number) => Math.round((c * 9 / 5 + 32) * 10) / 10;
+
+/**
+ * Turn a parsed USGS IV response into one conditions_snapshots row per gauge
+ * location. Pure — no I/O — so the stored shape is unit-tested.
+ *
+ * Null gage_ft is valid — it means the USGS API returned no timeseries for that
+ * station (e.g. 02037705 is a tidal-stream station without active IV data). The
+ * row is still written so ingestion_runs.rows_written reflects both gauges were
+ * checked.
+ */
+export function buildUsgsSnapshotRows(
+  response: UsgsResponse,
+  gaugeLocations: GaugeLocation[],
+): UsgsSnapshotRow[] {
+  type StationData = {
+    gageFt: number | null;
+    dischargeCfs: number | null;
+    waterTempF: number | null;
+    readings: UsgsReading[];
+    /** The 00010 reading water_temp_f came from (own sensor or proxy). */
+    tempReading: UsgsReading | null;
+  };
+  const stationData: Record<string, StationData> = {};
+  const emptyStation = (): StationData => ({
+    gageFt: null, dischargeCfs: null, waterTempF: null, readings: [], tempReading: null,
+  });
+
+  // Index timeseries by stationId → paramCode → latest value
+  for (const series of response.value.timeSeries) {
+    const stationId = series.sourceInfo.siteCode[0]?.value;
+    const paramCode = series.variable.variableCode[0]?.value;
+    if (!stationId || !paramCode) continue;
+
+    const station = (stationData[stationId] ??= emptyStation());
+    const reading = latestReading(series, stationId, paramCode);
+    if (!reading) continue;
+    station.readings.push(reading);
+
+    const val = reading.value;
+    if (paramCode === PARAM_GAGE_HT) {
+      station.gageFt = val;
+    } else if (paramCode === PARAM_TIDAL_ELEV) {
+      // 02037705 City Locks: water surface elevation above NAVD 1988 (ft).
+      // Stored in gageFt for structural consistency; NOT comparable to 02037500's
+      // gage height (arbitrary datum). Used for tidal context only.
+      station.gageFt = val;
+    } else if (paramCode === PARAM_DISCHARGE) {
+      station.dischargeCfs = val;
+    } else if (paramCode === PARAM_WATER_TEMP && val !== null) {
+      station.waterTempF = celsiusToF(val);
+      station.tempReading = reading;
+    }
+  }
+
+  // Apply temperature proxy fallback: if a Richmond gauge station has null waterTempF
+  // (no sensor), substitute the value from the designated proxy station (Cartersville).
+  for (const [stationId, proxyId] of Object.entries(TEMP_PROXY_FOR)) {
+    const gauge = stationData[stationId];
+    const proxy = stationData[proxyId];
+    if (gauge && gauge.waterTempF === null && proxy?.waterTempF != null) {
+      gauge.waterTempF = proxy.waterTempF;
+      gauge.tempReading = proxy.tempReading;
+    }
+  }
+
+  return gaugeLocations
+    .filter((loc): loc is GaugeLocation & { usgs_station_id: string } => Boolean(loc.usgs_station_id))
+    .map((loc) => {
+      const site = loc.usgs_station_id;
+      const data = stationData[site] ?? emptyStation();
+      const readings = [...data.readings];
+      if (data.tempReading && data.tempReading.site !== site) readings.push(data.tempReading);
+      return {
+        location_id: loc.id,
+        source: 'usgs' as const,
+        payload: { format: 'usgs-latest-v1' as const, site, readings },
+        gage_ft: data.gageFt,
+        discharge_cfs: data.dischargeCfs,
+        water_temp_f: data.waterTempF,
+      };
+    });
 }
 
 export async function runUsgsIngestion(): Promise<RunResult> {
@@ -101,60 +243,10 @@ export async function runUsgsIngestion(): Promise<RunResult> {
     return { ok: false, rowsWritten: 0, error: `Parse error: ${parsed.error.message}` };
   }
 
-  // Index timeseries by stationId → paramCode → value
-  type StationData = { gageFt: number | null; dischargeCfs: number | null; waterTempF: number | null };
-  const stationData: Record<string, StationData> = {};
-
-  for (const series of parsed.data.value.timeSeries) {
-    const stationId = series.sourceInfo.siteCode[0]?.value;
-    const paramCode = series.variable.variableCode[0]?.value;
-    if (!stationId || !paramCode) continue;
-
-    if (!stationData[stationId]) {
-      stationData[stationId] = { gageFt: null, dischargeCfs: null, waterTempF: null };
-    }
-
-    const val = latestNumeric(series);
-    if (paramCode === PARAM_GAGE_HT) {
-      stationData[stationId].gageFt = val;
-    } else if (paramCode === PARAM_TIDAL_ELEV) {
-      // 02037705 City Locks: water surface elevation above NAVD 1988 (ft).
-      // Stored in gageFt for structural consistency; NOT comparable to 02037500's
-      // gage height (arbitrary datum). Used for tidal context only.
-      stationData[stationId].gageFt = val;
-    } else if (paramCode === PARAM_DISCHARGE) {
-      stationData[stationId].dischargeCfs = val;
-    } else if (paramCode === PARAM_WATER_TEMP && val !== null) {
-      stationData[stationId].waterTempF = Math.round((val * 9 / 5 + 32) * 10) / 10;
-    }
-  }
-
-  // Apply temperature proxy fallback: if a Richmond gauge station has null waterTempF
-  // (no sensor), substitute the value from the designated proxy station (Cartersville).
-  for (const [stationId, proxyId] of Object.entries(TEMP_PROXY_FOR)) {
-    const gauge = stationData[stationId];
-    if (gauge && gauge.waterTempF === null) {
-      gauge.waterTempF = stationData[proxyId]?.waterTempF ?? null;
-    }
-  }
-
-  // Write one conditions_snapshot row per gauge location.
-  // Null gage_ft is valid — it means the USGS API returned no timeseries for that station
-  // (e.g. 02037705 is a tidal-stream station without active IV data). The row is still
-  // written so ingestion_runs.rows_written reflects both gauges were checked.
-  const rows = gaugeLocations
-    .filter((loc): loc is typeof loc & { usgs_station_id: string } => Boolean(loc.usgs_station_id))
-    .map((loc) => {
-      const data = stationData[loc.usgs_station_id] ?? { gageFt: null, dischargeCfs: null, waterTempF: null };
-      return {
-        location_id: loc.id,
-        source: 'usgs',
-        payload: json as Json,
-        gage_ft: data.gageFt,
-        discharge_cfs: data.dischargeCfs,
-        water_temp_f: data.waterTempF,
-      };
-    });
+  const rows = buildUsgsSnapshotRows(parsed.data, gaugeLocations).map((row) => ({
+    ...row,
+    payload: row.payload as unknown as Json,
+  }));
 
   if (!rows.length) {
     return { ok: true, rowsWritten: 0 };
