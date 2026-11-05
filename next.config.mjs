@@ -30,6 +30,12 @@ const nextConfig = {
   // it recurs.
 
   async headers() {
+    // Production only. In `next dev`, Turbopack chunk names are NOT content
+    // hashed, so "immutable for a year" made the browser keep running stale
+    // client code after edits (hydration mismatches until the cache was
+    // bypassed, 2026-11-04). Next warns about this header in dev for the
+    // same reason.
+    if (process.env.NODE_ENV !== 'production') return [];
     return [
       {
         // Content-addressed static assets (hash in filename) — safe to cache forever.

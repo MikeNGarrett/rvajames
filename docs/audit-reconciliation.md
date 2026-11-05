@@ -1399,16 +1399,24 @@ FOLLOW-UP  Homepage LCP regression after tile-expansion deploy (2026-06-05, refr
              A future regression-check pass can compare medians
              directly.
 
-PART   COLD-SEASON SAFETY MODEL + BACTERIA OFF-SEASON (2026-11-03)
-       Phase 1 COMMITTED, awaiting deploy (user): 8bf0c9d foundations,
-       9bf8055 engine, fa5a8f2 Richmond Conditions, 4caf7de bacteria
-       off-season, f5800b0 cold banner, 8d0161c NWS grid AKQ 45,76,
-       a779739 AI alignment (+ verification fix). No migration.
-       Deployed 2026-11-04 (cec18479); a11y hotfix 68c4058 built, awaiting
-       redeploy.
-       Phase 2 COMMITTED, awaiting deploy (after the a11y hotfix): 4fcdf38
-       daily summary ingest, then the consumers commit (alerts pinned to
-       onset day + forecast-driven frost / icy / severe).
+DONE   COLD-SEASON SAFETY MODEL + BACTERIA OFF-SEASON (2026-11-03)
+       LIVE 2026-11-04, Worker version b2414495. No migration, no new cron.
+       Phase 1: 8bf0c9d foundations, 9bf8055 engine, fa5a8f2 Richmond
+       Conditions, 4caf7de bacteria off-season, f5800b0 cold banner,
+       8d0161c NWS grid AKQ 45,76, a779739 AI alignment, b041b2d +
+       690abe9 verification fixes, 68c4058 a11y (WaterQualityIcon role /
+       Richmond strip <dl>).
+       Phase 2: 4fcdf38 daily summary ingest, e62c4a8 alerts pinned to
+       onset day + forecast-driven frost / icy / severe.
+       Same round: 124f4e9 exact DST offsets (dcc9360), 7c1cfca measured
+       48 h rain → post-rain hold (#51, 4620a69), 3c8c347 stale NWS
+       advisory reconciliation (ecaf6b7), 54e02a3 pnpm 11.28.10 pin.
+       Verified live: SSR at several ages, AI summaries match the engine,
+       Lighthouse mobile a11y/SEO 100, CLS 0, perf 92–97 (best-practices
+       96 = pre-existing CSP inspector-issue bucket); first post-deploy
+       cron stored rain_48h_in + 4-day daily_summary.
+       Still to observe: the frost / icy tiers on a real freezing day
+       (verified so far on simulated local data only).
        Plan: docs/cold-season-plan.md. Triggered by the live site calling
        60.3°F water "comfortable for families" with swimming SAFE on Nov 3,
        and by JRA bacteria testing (Memorial Day → Labor Day) having no
@@ -1421,7 +1429,7 @@ PART   COLD-SEASON SAFETY MODEL + BACTERIA OFF-SEASON (2026-11-03)
            swim/wade at caution, station-mapping fixes).
          Phase 2 — before December: Open-Meteo daily summaries →
            frost / icy (stay away) / severe (stay home) exposure tiers.
-       Related, tracked separately: richmondUtcOffset DST bug (own session).
+       Related: richmondUtcOffset DST bug — fixed and merged (124f4e9).
 
 ```
 
