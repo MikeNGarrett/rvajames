@@ -67,7 +67,8 @@ stored in the latest `nws_hourly` row, not snapshot history.
    day from the existing `0 3 * * *` handler (`/api/cron/usgs-percentiles`)
    as its own `ingestion_runs` source, `snapshot-retention` (`rows_written` =
    rows deleted). **No new cron trigger.**
-   Window: **30 days** for all three sources. Steady state ~7,200 rows:
+   Window: **30 days** for all three sources (user decision 2026-11-05, over
+   90 days or a year of USGS history). Steady state ~7,200 rows:
    ~5,800 `usgs` × ~0.4 kB + ~1,450 `nws_hourly`/`noaa-ahps` × ~1.3 kB.
    Cap 5,000 rows/source/run; steady state deletes ~192 `usgs` + 24 + 24 a day.
 3. **One-time cleanup** (`supabase/manual/2026-11-05_conditions_snapshots_cleanup.sql`),
