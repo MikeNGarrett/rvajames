@@ -33,6 +33,8 @@ when it's upstream of the stretch's *downstream* end.
 | `belle-isle` | Hollywood Rapids | 37.529981 | -77.454422 | swim, wade |
 | `belle-isle` | North Point Beach | 37.531522 | -77.447763 | swim, wade |
 | `tredegar-boat-ramp` | Tredegar boat ramp | 37.534438 | -77.445573 | kayak (rapids) |
+| `tredegar-rope-swing` | Rope swing (at the boat ramp) | 37.534438 | -77.445573 | swim |
+| `huguenot-flatwater` | Boat ramp | 37.560467 | -77.545730 | swim, kayak (flatwater) |
 | `chapel-island` | Chapel Island | 37.525487 | -77.421744 | kayak (flatwater) |
 | `ancarrows-landing` | Ancarrow's boat ramp | 37.519854 | -77.418822 | none (fishing) |
 
@@ -71,6 +73,8 @@ Watch bacteria station (`lib/data/station-mapping.ts`).
 | Belle Isle, Hollywood Rapids | 662 m | J20 Rope Swing at Tredegar — 935 m |
 | Belle Isle, North Point Beach | 1,272 m | J20 — 382 m |
 | Tredegar boat ramp | **33 m** | J20 — **16 m** |
+| Tredegar rope swing (= boat ramp) | 491 m (stored `tredegar-rope-swing` pin, east) | J20 — **16 m** |
+| Huguenot Flatwater boat ramp | 420 m | J24 Huguenot Flatwater — **7 m** |
 | Chapel Island | 206 m | J41 Chapel Island — **8 m** |
 | Ancarrow's boat ramp | 353 m | J08 Rocketts Landing — 241 m |
 | North Bank Trail, West | 1,124 m | J22 — 1,112 m |
@@ -105,10 +109,20 @@ Watch bacteria station (`lib/data/station-mapping.ts`).
   Chapel Island (8 m from their JRA stations). Good control points for
   validating a river centerline.
 
-## Still missing
+- **The rope swing's stored pin was ~490 m east of the swing**, which is at
+  the Tredegar boat ramp. Under v1 that counted CSO 10 and CSO 9 — both
+  downstream of the swing — as upstream.
 
-- `huguenot-flatwater` (swim, kayak-flatwater) — no entry point yet.
-- `tredegar-rope-swing` (swim) — no entry point yet.
+## Corrections (migration 0022)
 
-`pump-house` doesn't need a water entry point: the app lists hiking only
-there, so the overflow swim hold doesn't apply.
+Migration `supabase/migrations/0022_water_entry_point_pins.sql` (applied to
+production by the owner in Supabase Studio) moves the
+stored pins for `texas-beach`, `tredegar-rope-swing`, `pony-pasture` (to the
+dock), `pump-house` (skate park) and `huguenot-flatwater` (boat ramp) to the
+points above. `lib/data/station-mapping.ts` moves Pump House's bacteria
+station from J26 Robious Landing to J22. Belle Isle is left alone until the
+river-distance rework decides how a stretch counts.
+
+Every water-contact location now has a ground-truth entry point.
+`pump-house` doesn't need one: the app lists hiking only there, so the
+overflow swim hold doesn't apply.

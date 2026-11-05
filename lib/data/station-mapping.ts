@@ -195,17 +195,18 @@ const S = JRA_STATIONS;
 export const ACCESS_POINT_STATIONS: Record<string, AccessPointStationConfig> = {
   'pump-house': {
     slug: 'pump-house',
-    primaryStations: [S.J26],
-    distanceMi: 0.76,
-    notes: 'Robious Landing Park (J26) is the nearest station. ~10+ mi upstream proxy ' +
-           'is the best available for this western access point.',
+    primaryStations: [S.J22],
+    distanceMi: 1.04,
+    notes: 'James River 42nd Street Access (J22) — nearest station to the real Pump ' +
+           'House site (skate park, 37.5371,-77.4897). Was J26 Robious Landing, chosen ' +
+           'from a pin 3.8 km off (corrected in migration 0022; docs/water-entry-points.md).',
   },
 
   'pony-pasture': {
     slug: 'pony-pasture',
     primaryStations: [S.J23],
     upstreamWatchStations: [S.J24],
-    distanceMi: 0.82,
+    distanceMi: 0.01, // dock → J23 is 15 m (pin corrected in migration 0022)
     notes: 'Pony Pasture (J23) — direct name/location match. J24 Huguenot Flatwater ' +
            'is upstream watch: a hit there is a 12–24h leading indicator.',
   },
@@ -214,9 +215,10 @@ export const ACCESS_POINT_STATIONS: Record<string, AccessPointStationConfig> = {
     slug: 'texas-beach',
     primaryStations: [S.J22],
     upstreamWatchStations: [S.J24],
-    distanceMi: 1.36,
-    notes: 'James River 42nd Street Access (J22) is the nearest station for the ' +
-           '42nd St corridor. J24 upstream watch applies.',
+    distanceMi: 0.40,
+    notes: 'James River 42nd Street Access (J22) — user-confirmed for the 42nd St ' +
+           'corridor; 638 m from the real beach (pin corrected in migration 0022). ' +
+           'J21 Reedy Creek is marginally nearer (536 m). J24 upstream watch applies.',
   },
 
   'buttermilk-trail': {
@@ -281,7 +283,7 @@ export const ACCESS_POINT_STATIONS: Record<string, AccessPointStationConfig> = {
   'huguenot-flatwater': {
     slug: 'huguenot-flatwater',
     primaryStations: [S.J24],
-    distanceMi: 0.27,
+    distanceMi: 0.004, // boat ramp → J24 is 7 m (pin corrected in migration 0022)
     notes: 'Huguenot Flatwater (J24) — direct name/location match. J24 was previously ' +
            'only an upstream watch for downtown points; the site itself had no mapping.',
   },
@@ -289,8 +291,9 @@ export const ACCESS_POINT_STATIONS: Record<string, AccessPointStationConfig> = {
   'tredegar-rope-swing': {
     slug: 'tredegar-rope-swing',
     primaryStations: [S.J20],
-    distanceMi: 0.30,
-    notes: 'Rope Swing at Tredegar (J20) — direct name match. Swim site.',
+    distanceMi: 0.01,
+    notes: 'Rope Swing at Tredegar (J20) — direct name match; the swing is at the ' +
+           'Tredegar boat ramp, 16 m from the station (pin corrected in migration 0022).',
   },
 
   'tredegar-boat-ramp': {

@@ -109,7 +109,7 @@ describe('UpstreamCsoPanel — observed mode age-bucket tone', () => {
   it('0-2: uses "Avoid all water contact with your kids" urgency', () => {
     const html = render(signal, { ageBucket: '0-2' });
     expect(html).toContain('Avoid all water contact with your kids');
-    expect(html).toContain('in the past 48 hours');
+    expect(html).toContain('in the past 72 hours');
   });
 
   it('3-5: uses "Avoid all water contact with your kids" urgency', () => {
@@ -141,9 +141,9 @@ describe('UpstreamCsoPanel — observed mode age-bucket tone', () => {
     expect(html).toContain('consider postponing water contact');
   });
 
-  it('observed mode copy contains "in the past 48 hours"', () => {
+  it('observed mode copy contains "in the past 72 hours"', () => {
     const html = render(signal, { mode: 'observed', ageBucket: '6-9' });
-    expect(html).toContain('in the past 48 hours');
+    expect(html).toContain('in the past 72 hours');
     expect(html).not.toContain('will still be in effect');
   });
 
@@ -162,7 +162,7 @@ describe('UpstreamCsoPanel — forecast mode', () => {
   it('uses advisory-window language for forecast mode', () => {
     const html = render(signal, { mode: 'forecast', selectedDate: '2026-05-31' });
     expect(html).toContain('will still be in effect');
-    expect(html).not.toContain('in the past 48 hours');
+    expect(html).not.toContain('in the past 72 hours');
   });
 
   it('renders singular "advisory" for count === 1', () => {

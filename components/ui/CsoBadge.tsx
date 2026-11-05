@@ -1,6 +1,7 @@
 /**
  * CsoBadge — small amber circle with "!" shown when an active CSO (combined
- * sewer overflow) is upstream of a location within the past 48 hours.
+ * sewer overflow) is upstream of a location within the advisory window
+ * (thresholds.cso.swim_hold_hours, 72 h).
  *
  * Extracted from components/tiles/RiverLevelTile.tsx 2026-06-04 so the same
  * visual treatment can be reused by LocationStatusRow (and any future tile
@@ -19,6 +20,8 @@
  *   page), pass a custom size via the `size` prop.
  */
 
+import thresholds from '@/lib/safety/thresholds.json';
+
 interface Props {
   /** Pixel size (square). Default 12. */
   size?: number;
@@ -27,7 +30,11 @@ interface Props {
 export function CsoBadge({ size = 12 }: Props) {
   return (
     <span
-      aria-label="CSO event upstream in past 48 hours"
+      // role="img": an aria-label on a bare <span> is prohibited ARIA (axe
+      // aria-prohibited-attr) — the badge only renders while an overflow is
+      // active, so Lighthouse runs on a quiet day never saw it.
+      role="img"
+      aria-label={`CSO event upstream in past ${thresholds.cso.swim_hold_hours} hours`}
       title="Upstream sewer overflow — bacterial levels may be elevated"
       className="inline-flex items-center shrink-0 text-status-caution-fg"
     >
