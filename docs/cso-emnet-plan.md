@@ -65,6 +65,9 @@ Confirmed via inspection of the public map app's bundled chunks:
   river bends at the Fall Line, so longitude doesn't perfectly track
   thalweg distance. Accepted; revisit if the bend areas produce visibly
   wrong results in practice.
+  *2026-11-04:* it did (CSO 20 vs Texas Beach). The planned rework uses
+  distance along the river; ground-truth water entry points for it are in
+  `docs/water-entry-points.md`.
 - **Filter to mainstem only.** Outfalls whose `bodies` doesn't include
   "James River" (e.g., discharges directly to Gillies Creek or Stony Run)
   are ingested into the catalog but DO NOT generate advisories. Tributary
