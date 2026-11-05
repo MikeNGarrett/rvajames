@@ -1431,6 +1431,17 @@ DONE   COLD-SEASON SAFETY MODEL + BACTERIA OFF-SEASON (2026-11-03)
            frost / icy (stay away) / severe (stay home) exposure tiers.
        Related: richmondUtcOffset DST bug — fixed and merged (124f4e9).
 
+NEXT   CONDITIONS_SNAPSHOTS RETENTION (2026-11-05) — HUMAN STEPS PENDING
+       Plan: docs/snapshot-retention-plan.md. Prod DB 417 MB of the free
+       tier's 500 MB, 342 MB of it raw USGS responses stored twice per
+       15-min run and read by nothing; +65 MB/month.
+       Code (no deploy yet): slim usgs payload (~0.4 kB vs 12.6 kB/row),
+       daily retention in the existing 03:00 handler (30 days, newest row
+       per location always kept), migration 0023 prune_conditions_snapshots().
+       Human, in order: apply migration 0023 → run
+       supabase/manual/2026-11-05_conditions_snapshots_cleanup.sql
+       (VACUUM FULL alone) → deploy at end of round.
+
 ```
 
 ---
