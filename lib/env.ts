@@ -92,6 +92,18 @@ export async function getCfAccessAud(): Promise<string | null> {
   return raw || null;
 }
 
+/**
+ * Optional api.data.gov key for the USGS Water Data APIs
+ * (api.waterdata.usgs.gov). Keyless requests work but are meant for "a few
+ * queries per hour"; the 15-minute ingest from shared Cloudflare egress IPs
+ * should send one. Null when unset — callers proceed without it.
+ */
+export async function getUsgsApiKey(): Promise<string | null> {
+  const env = await getEnv();
+  const raw = env['USGS_API_KEY']?.trim();
+  return raw || null;
+}
+
 export async function getCronSecret(): Promise<string> {
   const env = await getEnv();
   const val = env['CRON_SECRET'];

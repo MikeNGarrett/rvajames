@@ -291,5 +291,13 @@
       "icySnowfallIn": 0.1,
       "pavedLocations": ["canal-walk", "manchester-floodwall-walk", "virginia-capital-trail"]
     }
+  },
+
+  "dataFreshness": {
+    "_comment": "How old a reading can be and still count as current. Older readings are 'unavailable' — never substituted with a default. Level 3 h: USGS gauges transmit about hourly; a 3 h gap is a real outage. Temperature 12 h: water temperature moves slowly.",
+    "usgsLevelMaxAgeHours": 3,
+    "usgsTempMaxAgeHours": 12,
+    "_csoComment": "An outfall whose overflow status is older than this missed the last twice-daily EmNet check (6 AM / 6 PM ET).",
+    "csoStatusMaxAgeHours": 13
   }
 }

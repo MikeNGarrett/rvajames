@@ -1,18 +1,30 @@
 /**
  * USGS Daily Statistics ingest — sub-goal 35.
  *
- * Fetches historical daily-percentile stats (p10/p25/p50/p75/p90) from the
- * USGS RDB statistics service and upserts them into `usgs_percentiles`.
+ * Fetches historical day-of-year percentiles (p10/p25/p50/p75/p90) of daily
+ * mean discharge and upserts them into `usgs_percentiles`.
  *
- * USGS endpoint: https://waterservices.usgs.gov/nwis/stat/?sites={site}&format=rdb
- * Returns tab-delimited rows, one per (site, parameter, month, day) combination.
+ * Source (2026-11-30): the USGS Water Data Statistics API, which replaces the
+ * legacy `waterservices.usgs.gov/nwis/stat` RDB service (decommissioned
+ * 2027-02-22; docs/usgs-migration-plan.md):
+ *   https://api.waterdata.usgs.gov/statistics/v0/observationNormals
+ *     ?monitoring_location_id=USGS-{site}&parameter_code=00060
+ *     &normal_type=DOY&computation_type=percentile
+ * One feature per site; `properties.data[]` per parameter; `values[]` per
+ * day of year ("MM-DD", including "02-29") with parallel `percentiles` /
+ * `values` string arrays and a `sample_count`.
  *
- * Note for 02037500: the stats service only publishes approved data for
- * discharge (parameterCd 00060). Gage-height (00065) rows are absent.
+ * The statistics API is labelled BETA. A failure leaves the rows already in
+ * `usgs_percentiles` in place (they change slowly), and the run is logged as
+ * failed on the status page.
+ *
+ * Only discharge (00060) is used: the comparison shown is "today's flow vs
+ * normal for this date" (lib/queries/normal-range.ts).
  */
 
 import { createServerClient } from '@/lib/supabase/server';
 import type { RunResult } from './run';
+import { getUsgsApiKey } from '@/lib/env';
 
 /** Stations to fetch percentile stats for. Extend when new gauges are added. */
 const STATIONS = ['02037500'];
@@ -31,9 +43,13 @@ const STATIONS = ['02037500'];
  */
 function dayOfYear(month: number, day: number): number {
   if (month === 2 && day === 29) return 366; // leap-day slot — avoids March 1 collision
-  const d = new Date(2001, month - 1, day);  // 2001 = non-leap year (safe for all other dates)
-  const start = new Date(2001, 0, 1);
-  return Math.floor((d.getTime() - start.getTime()) / 86_400_000) + 1;
+  // UTC, not local time: in a time zone with DST the local-date difference is
+  // an hour short after the spring change and floor() lands on the previous
+  // day (two dates → one day_of_year). Workers run in UTC, so production data
+  // was unaffected; local runs were not.
+  const d = Date.UTC(2001, month - 1, day);  // 2001 = non-leap year (safe for all other dates)
+  const start = Date.UTC(2001, 0, 1);
+  return Math.round((d - start) / 86_400_000) + 1;
 }
 
 /** Parse numeric column; returns null if absent or not a number. */
@@ -43,10 +59,10 @@ function numOrNull(s: string | undefined): number | null {
   return isNaN(n) ? null : n;
 }
 
-/** Fetch and parse the USGS RDB stat response for one station. */
-async function fetchPercentilesRdb(
-  stationId: string,
-): Promise<Array<{
+const NORMALS_URL = 'https://api.waterdata.usgs.gov/statistics/v0/observationNormals';
+const DISCHARGE = '00060';
+
+export interface PercentileRow {
   parameter_cd: string;
   month_nu: number;
   day_nu: number;
@@ -57,72 +73,99 @@ async function fetchPercentilesRdb(
   p75: number | null;
   p90: number | null;
   record_count: number | null;
-}>> {
-  const url =
-    `https://waterservices.usgs.gov/nwis/stat/?sites=${stationId}&format=rdb`;
+}
 
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'RVAJames/1.0 (rvajames.org; river safety app)' },
-    // 30-second timeout guard
-    signal: AbortSignal.timeout(30_000),
+export function observationNormalsUrl(stationId: string): string {
+  const params = new URLSearchParams({
+    monitoring_location_id: `USGS-${stationId}`,
+    parameter_code: DISCHARGE,
+    normal_type: 'DOY',
+    computation_type: 'percentile',
+    page_size: '1000',
   });
+  return `${NORMALS_URL}?${params.toString()}`;
+}
 
-  if (!res.ok) {
-    throw new Error(`USGS stat HTTP ${res.status} for station ${stationId}`);
-  }
+interface NormalsValue {
+  time_of_year?: string;
+  time_of_year_type?: string;
+  percentiles?: string[];
+  values?: (string | null)[];
+  sample_count?: number | null;
+  computation?: string;
+}
+interface NormalsData {
+  parameter_code?: string;
+  parent_statistic_id?: string;
+  values?: NormalsValue[];
+}
+interface NormalsResponse {
+  features?: { properties?: { data?: NormalsData[] } }[];
+  next?: string | null;
+}
 
-  const text = await res.text();
-  const lines = text.split('\n');
-
-  // Skip comment lines (#) and the two header rows (column-name + type row)
-  const dataLines: string[] = [];
-  let headerParsed = false;
-  let columnNames: string[] = [];
-
-  for (const line of lines) {
-    if (line.startsWith('#') || line.trim() === '') continue;
-
-    if (!headerParsed) {
-      // First non-comment line = column names
-      columnNames = line.split('\t');
-      headerParsed = true;
-      continue;
+/**
+ * Pure: an observationNormals response → usgs_percentiles rows for daily-mean
+ * discharge. Entries without a usable "MM-DD" or percentile set are skipped.
+ */
+export function parseObservationNormals(json: NormalsResponse): PercentileRow[] {
+  const rows: PercentileRow[] = [];
+  for (const feature of json.features ?? []) {
+    for (const data of feature.properties?.data ?? []) {
+      if (data.parameter_code !== DISCHARGE) continue;
+      // Daily-mean discharge (statistic 00003) is what the legacy service used.
+      if (data.parent_statistic_id && data.parent_statistic_id !== '00003') continue;
+      for (const v of data.values ?? []) {
+        if (v.computation && v.computation !== 'percentile') continue;
+        const m = /^(\d{2})-(\d{2})$/.exec(v.time_of_year ?? '');
+        if (!m) continue;
+        const month = parseInt(m[1], 10);
+        const day = parseInt(m[2], 10);
+        const byPct = new Map<string, number | null>();
+        (v.percentiles ?? []).forEach((pct, i) => {
+          byPct.set(String(Number(pct)), numOrNull(v.values?.[i] ?? undefined));
+        });
+        rows.push({
+          parameter_cd: DISCHARGE,
+          month_nu:     month,
+          day_nu:       day,
+          day_of_year:  dayOfYear(month, day),
+          p10:          byPct.get('10') ?? null,
+          p25:          byPct.get('25') ?? null,
+          p50:          byPct.get('50') ?? null,
+          p75:          byPct.get('75') ?? null,
+          p90:          byPct.get('90') ?? null,
+          record_count: v.sample_count ?? null,
+        });
+      }
     }
-
-    // Second non-comment line = type codes (5s, 15s, …) — skip it
-    if (dataLines.length === 0 && !line.startsWith('USGS')) continue;
-
-    dataLines.push(line);
   }
+  return rows;
+}
 
-  if (columnNames.length === 0) {
-    throw new Error(`USGS stat: no column headers found for station ${stationId}`);
+/** Fetch every page of day-of-year discharge percentiles for one station. */
+async function fetchPercentileNormals(stationId: string): Promise<PercentileRow[]> {
+  const apiKey = await getUsgsApiKey();
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'User-Agent': 'RVAJames/1.0 (rvajames.org; river safety app)',
+    ...(apiKey ? { 'X-Api-Key': apiKey } : {}),
+  };
+  const rows: PercentileRow[] = [];
+  let url: string | null = observationNormalsUrl(stationId);
+  for (let page = 0; url && page < 10; page++) {
+    const res: Response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) {
+      throw new Error(`USGS statistics HTTP ${res.status} for station ${stationId}`);
+    }
+    const json = (await res.json()) as NormalsResponse;
+    rows.push(...parseObservationNormals(json));
+    // Pagination is by next_token; the API returns the token (not a URL) in `next`.
+    url = json.next
+      ? `${observationNormalsUrl(stationId)}&next_token=${encodeURIComponent(json.next)}`
+      : null;
   }
-
-  const idx = (name: string) => columnNames.indexOf(name);
-
-  return dataLines.map((line) => {
-    const cols = line.split('\t');
-    const get = (name: string) => cols[idx(name)];
-
-    const month = parseInt(get('month_nu') ?? '', 10);
-    const day   = parseInt(get('day_nu')   ?? '', 10);
-
-    return {
-      parameter_cd: get('parameter_cd') ?? '',
-      month_nu:     month,
-      day_nu:       day,
-      day_of_year:  dayOfYear(month, day),
-      p10:          numOrNull(get('p10_va')),
-      p25:          numOrNull(get('p25_va')),
-      p50:          numOrNull(get('p50_va')),
-      p75:          numOrNull(get('p75_va')),
-      p90:          numOrNull(get('p90_va')),
-      record_count: numOrNull(get('count_nu')),
-    };
-  }).filter(
-    (r) => r.parameter_cd && !isNaN(r.month_nu) && !isNaN(r.day_nu),
-  );
+  return rows;
 }
 
 export async function runUsgsPercentilesIngestion(): Promise<RunResult> {
@@ -132,7 +175,7 @@ export async function runUsgsPercentilesIngestion(): Promise<RunResult> {
   for (const stationId of STATIONS) {
     let rows;
     try {
-      rows = await fetchPercentilesRdb(stationId);
+      rows = await fetchPercentileNormals(stationId);
     } catch (err) {
       return {
         ok: false,

@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { createServerClient } from '@/lib/supabase/server';
 import type { Json } from '@/lib/supabase/types';
 import type { RunResult } from './run';
+import thresholds from '@/lib/safety/thresholds.json';
+import { getUsgsApiKey } from '@/lib/env';
 
 // Parameter codes
 const PARAM_GAGE_HT = '00065';       // Gage height, ft (arbitrary datum) — 02037500 Westham
@@ -29,29 +31,48 @@ const TEMP_PROXY_FOR: Record<string, string> = {
   '02037705': TEMP_PROXY_STATION,
 };
 
-const ValueSchema = z.object({
-  value: z.string(),
-  dateTime: z.string(),
+/**
+ * USGS Water Data API — `latest-continuous` collection (OGC API Features).
+ * Replaces the legacy `waterservices.usgs.gov/nwis/iv` service, which USGS
+ * decommissions on 2027-02-22 (docs/usgs-migration-plan.md).
+ *
+ * One GeoJSON feature per time series, carrying only its most recent value.
+ * `value` is a string ("6.19"); missing data is null. `time` is UTC ISO.
+ * `statistic_id` "00011" = instantaneous (the 15-minute record).
+ */
+const LATEST_CONTINUOUS_URL =
+  'https://api.waterdata.usgs.gov/ogcapi/v1/collections/latest-continuous/items';
+const INSTANTANEOUS = '00011';
+
+const OgcFeatureSchema = z.object({
+  properties: z.object({
+    monitoring_location_id: z.string(),
+    parameter_code:         z.string(),
+    statistic_id:           z.string().nullable().optional(),
+    time:                   z.string(),
+    value:                  z.union([z.string(), z.number()]).nullable(),
+    unit_of_measure:        z.string().nullable().optional(),
+  }),
 });
 
-const TimeSeriesSchema = z.object({
-  variable: z.object({
-    variableCode: z.array(z.object({ value: z.string() })),
-  }),
-  values: z.array(z.object({ value: z.array(ValueSchema) })),
-  sourceInfo: z.object({
-    siteCode: z.array(z.object({ value: z.string() })),
-  }),
+const LatestContinuousSchema = z.object({
+  type:     z.literal('FeatureCollection'),
+  features: z.array(OgcFeatureSchema),
 });
 
-const UsgsResponseSchema = z.object({
-  value: z.object({
-    timeSeries: z.array(TimeSeriesSchema),
-  }),
-});
+type LatestContinuousResponse = z.infer<typeof LatestContinuousSchema>;
 
-type UsgsResponse = z.infer<typeof UsgsResponseSchema>;
-type TimeSeries = z.infer<typeof TimeSeriesSchema>;
+/** Every site+parameter this ingest asks for, as a latest-continuous URL. */
+export function latestContinuousUrl(siteIds: string[], paramCodes: string[]): string {
+  const params = new URLSearchParams({
+    f: 'json',
+    monitoring_location_id: siteIds.map((s) => `USGS-${s}`).join(','),
+    parameter_code: paramCodes.join(','),
+    properties: 'monitoring_location_id,parameter_code,statistic_id,time,value,unit_of_measure',
+    limit: '100',
+  });
+  return `${LATEST_CONTINUOUS_URL}?${params.toString()}`;
+}
 
 /**
  * One latest reading exactly as USGS reported it, kept in the snapshot
@@ -79,7 +100,11 @@ interface UsgsReading {
  * after the one-time cleanup in supabase/manual/.
  */
 interface UsgsSnapshotPayload {
-  format: 'usgs-latest-v1';
+  /**
+   * v1 = legacy nwis/iv provenance (`at` in site-local offset);
+   * v2 = Water Data API latest-continuous (`at` in UTC). Same shape.
+   */
+  format: 'usgs-latest-v1' | 'usgs-latest-v2';
   /** The gauge station this row describes. */
   site: string;
   /**
@@ -103,23 +128,44 @@ interface GaugeLocation {
   usgs_station_id: string | null;
 }
 
-function latestReading(series: TimeSeries, site: string, param: string): UsgsReading | null {
-  const values = series.values[0]?.value;
-  if (!values?.length) return null;
-  const last = values[values.length - 1];
-  const n = parseFloat(last.value);
-  return {
-    site,
-    param,
-    value: isNaN(n) || last.value === '-999999' ? null : n,
-    at: last.dateTime,
-  };
+/** "6.19" → 6.19; null / "" / non-number / legacy -999999 sentinel → null. */
+function parseValue(v: string | number | null): number | null {
+  if (v === null) return null;
+  const n = typeof v === 'number' ? v : parseFloat(v);
+  return Number.isFinite(n) && n !== -999999 ? n : null;
+}
+
+/**
+ * Latest reading per site+parameter. Prefers the instantaneous statistic
+ * (00011) and, within it, the newest time — result order isn't guaranteed.
+ */
+function latestReadings(response: LatestContinuousResponse): UsgsReading[] {
+  const best = new Map<string, { reading: UsgsReading; instantaneous: boolean }>();
+  for (const f of response.features) {
+    const p = f.properties;
+    const site = p.monitoring_location_id.replace(/^USGS-/, '');
+    const reading: UsgsReading = { site, param: p.parameter_code, value: parseValue(p.value), at: p.time };
+    const instantaneous = (p.statistic_id ?? INSTANTANEOUS) === INSTANTANEOUS;
+    const key = `${site}|${p.parameter_code}`;
+    const prev = best.get(key);
+    const better = !prev
+      || (instantaneous && !prev.instantaneous)
+      || (instantaneous === prev.instantaneous && Date.parse(p.time) > Date.parse(prev.reading.at));
+    if (better) best.set(key, { reading, instantaneous });
+  }
+  return [...best.values()].map((b) => b.reading);
+}
+
+/** Hours between a USGS observation time and now; Infinity when unparseable. */
+function ageHours(at: string, now: Date): number {
+  const t = Date.parse(at);
+  return Number.isFinite(t) ? (now.getTime() - t) / 3_600_000 : Infinity;
 }
 
 const celsiusToF = (c: number) => Math.round((c * 9 / 5 + 32) * 10) / 10;
 
 /**
- * Turn a parsed USGS IV response into one conditions_snapshots row per gauge
+ * Turn a parsed latest-continuous response into one conditions_snapshots row per gauge
  * location. Pure — no I/O — so the stored shape is unit-tested.
  *
  * Null gage_ft is valid — it means the USGS API returned no timeseries for that
@@ -128,8 +174,9 @@ const celsiusToF = (c: number) => Math.round((c * 9 / 5 + 32) * 10) / 10;
  * checked.
  */
 export function buildUsgsSnapshotRows(
-  response: UsgsResponse,
+  response: LatestContinuousResponse,
   gaugeLocations: GaugeLocation[],
+  now: Date = new Date(),
 ): UsgsSnapshotRow[] {
   type StationData = {
     gageFt: number | null;
@@ -144,28 +191,28 @@ export function buildUsgsSnapshotRows(
     gageFt: null, dischargeCfs: null, waterTempF: null, readings: [], tempReading: null,
   });
 
-  // Index timeseries by stationId → paramCode → latest value
-  for (const series of response.value.timeSeries) {
-    const stationId = series.sourceInfo.siteCode[0]?.value;
-    const paramCode = series.variable.variableCode[0]?.value;
-    if (!stationId || !paramCode) continue;
+  // Readings older than the freshness window are kept as provenance (value +
+  // observation time) but NOT promoted to the typed columns: a gauge that
+  // stopped transmitting must read "unavailable", never its last value.
+  const maxLevelAge = thresholds.dataFreshness.usgsLevelMaxAgeHours;
+  const maxTempAge = thresholds.dataFreshness.usgsTempMaxAgeHours;
 
-    const station = (stationData[stationId] ??= emptyStation());
-    const reading = latestReading(series, stationId, paramCode);
-    if (!reading) continue;
+  for (const reading of latestReadings(response)) {
+    const station = (stationData[reading.site] ??= emptyStation());
     station.readings.push(reading);
 
+    const age = ageHours(reading.at, now);
     const val = reading.value;
-    if (paramCode === PARAM_GAGE_HT) {
-      station.gageFt = val;
-    } else if (paramCode === PARAM_TIDAL_ELEV) {
+    if (reading.param === PARAM_GAGE_HT) {
+      station.gageFt = age <= maxLevelAge ? val : null;
+    } else if (reading.param === PARAM_TIDAL_ELEV) {
       // 02037705 City Locks: water surface elevation above NAVD 1988 (ft).
       // Stored in gageFt for structural consistency; NOT comparable to 02037500's
       // gage height (arbitrary datum). Used for tidal context only.
-      station.gageFt = val;
-    } else if (paramCode === PARAM_DISCHARGE) {
-      station.dischargeCfs = val;
-    } else if (paramCode === PARAM_WATER_TEMP && val !== null) {
+      station.gageFt = age <= maxLevelAge ? val : null;
+    } else if (reading.param === PARAM_DISCHARGE) {
+      station.dischargeCfs = age <= maxLevelAge ? val : null;
+    } else if (reading.param === PARAM_WATER_TEMP && val !== null && age <= maxTempAge) {
       station.waterTempF = celsiusToF(val);
       station.tempReading = reading;
     }
@@ -192,7 +239,7 @@ export function buildUsgsSnapshotRows(
       return {
         location_id: loc.id,
         source: 'usgs' as const,
-        payload: { format: 'usgs-latest-v1' as const, site, readings },
+        payload: { format: 'usgs-latest-v2' as const, site, readings },
         gage_ft: data.gageFt,
         discharge_cfs: data.dischargeCfs,
         water_temp_f: data.waterTempF,
@@ -223,22 +270,30 @@ export async function runUsgsIngestion(): Promise<RunResult> {
   )];
 
   // Include the temperature proxy station alongside the gauge stations.
-  // USGS returns only the params that exist for each site, so requesting all four
-  // param codes for all three stations is harmless — no error if a param is absent.
+  // latest-continuous returns only the series that exist for each site, so
+  // asking for all four parameters at all three stations is harmless.
   const allFetchStations = [...new Set([...stationIds, TEMP_PROXY_STATION])];
-  const url = `https://waterservices.usgs.gov/nwis/iv/?format=json&sites=${allFetchStations.join(',')}&parameterCd=${PARAM_GAGE_HT},${PARAM_DISCHARGE},${PARAM_WATER_TEMP},${PARAM_TIDAL_ELEV}&period=P1D`;
+  const url = latestContinuousUrl(
+    allFetchStations,
+    [PARAM_GAGE_HT, PARAM_DISCHARGE, PARAM_WATER_TEMP, PARAM_TIDAL_ELEV],
+  );
 
+  const apiKey = await getUsgsApiKey();
   const resp = await fetch(url, {
-    headers: { Accept: 'application/json' },
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'RVAJames/1.0 (rvajames.org; river safety app)',
+      ...(apiKey ? { 'X-Api-Key': apiKey } : {}),
+    },
     signal: AbortSignal.timeout(15_000),
   });
 
   if (!resp.ok) {
-    return { ok: false, rowsWritten: 0, error: `USGS HTTP ${resp.status}` };
+    return { ok: false, rowsWritten: 0, error: `USGS Water Data API HTTP ${resp.status}` };
   }
 
   const json = await resp.json();
-  const parsed = UsgsResponseSchema.safeParse(json);
+  const parsed = LatestContinuousSchema.safeParse(json);
   if (!parsed.success) {
     return { ok: false, rowsWritten: 0, error: `Parse error: ${parsed.error.message}` };
   }
