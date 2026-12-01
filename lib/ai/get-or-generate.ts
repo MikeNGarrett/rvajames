@@ -11,7 +11,7 @@
 
 import crypto from 'crypto';
 import { getAiClient, MODELS } from './client';
-import { estimateCostUsd, totalInputTokens, usageFromResponse } from './cost';
+import { estimateCostUsd, totalInputTokens, usageFromResponse, type AiUsage } from './cost';
 import { SYSTEM_PROMPT } from './system-prompt';
 import {
   buildUserMessage,
@@ -215,6 +215,9 @@ const LOCK_TTL_MS = 30_000;
 // typical Anthropic generation. Past that they fall back to stale content.
 const POLL_INTERVAL_MS = 750;
 const POLL_ATTEMPTS = 8;
+// SEC-7: after a paid call for a key fails validation or persistence, serve
+// stale for this long instead of paying for another attempt at that key.
+const FAILURE_BACKOFF_MS = 15 * 60_000;
 
 /**
  * SEC-3(a): claim the cache key before calling Anthropic. The PRIMARY KEY on
@@ -275,15 +278,100 @@ async function isDailyCostCeilingTripped(supabase: ServiceClient): Promise<boole
   return false;
 }
 
+// ─── SEC-7: spend ledger + failure backoff ─────────────────────────────────────
+
+type SpendOutcome = 'ok' | 'parse_error' | 'persist_error';
+
+/** A completed, billed Anthropic call, before we know what became of it. */
+interface PaidCall {
+  kind: 'location' | 'metro';
+  promptHash: string;
+  model: string;
+  usage: AiUsage;
+  costUsd: number;
+}
+
 /**
- * Orchestrates a cache-miss: circuit breaker → single-flight lock → generate.
- * Fully injected so the race logic is unit-testable without Supabase/Anthropic.
+ * SEC-7: one ai_spend_ledger row per billed Anthropic call, whatever happened
+ * next. The daily ceiling sums this table (migration 0024), so a call whose
+ * output failed validation still counts toward it. Never throws: a ledger
+ * outage must not take AI content down, but it is logged loudly.
+ */
+async function recordSpend(
+  supabase: ServiceClient,
+  call: PaidCall,
+  outcome: SpendOutcome,
+): Promise<void> {
+  const { error } = await supabase.from('ai_spend_ledger').insert({
+    kind:               call.kind,
+    prompt_hash:        call.promptHash,
+    model:              call.model,
+    outcome,
+    input_tokens:       call.usage.inputTokens,
+    cache_write_tokens: call.usage.cacheCreationTokens,
+    cache_read_tokens:  call.usage.cacheReadTokens,
+    output_tokens:      call.usage.outputTokens,
+    cost_usd:           call.costUsd,
+  });
+  if (error) {
+    console.error('[ai-spend-ledger] insert failed — this call is NOT counted toward the ceiling:', error.message);
+  }
+}
+
+/** Parse a paid response; on failure, record the spend before rethrowing. */
+async function parseOrRecordFailure<T>(
+  supabase: ServiceClient,
+  call: PaidCall,
+  parse: () => T,
+): Promise<T> {
+  try {
+    return parse();
+  } catch (err) {
+    await recordSpend(supabase, call, 'parse_error');
+    console.error(
+      `[get-or-generate] ${call.kind} output failed validation (${call.model}, key ${call.promptHash.slice(0, 12)}) — ` +
+      `backing off this key for ${FAILURE_BACKOFF_MS / 60_000} min:`,
+      err instanceof Error ? err.message : err,
+    );
+    throw err;
+  }
+}
+
+/**
+ * SEC-7: true when this key had a failed paid call within FAILURE_BACKOFF_MS.
+ * Without this, a key whose inputs reliably produce invalid output costs one
+ * Anthropic call per request. Fails OPEN on a query error, like the breaker.
+ */
+async function hasRecentGenerationFailure(
+  supabase: ServiceClient,
+  promptHash: string,
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('ai_spend_ledger')
+    .select('id')
+    .eq('prompt_hash', promptHash)
+    .neq('outcome', 'ok')
+    .gte('created_at', new Date(Date.now() - FAILURE_BACKOFF_MS).toISOString())
+    .limit(1);
+  if (error) {
+    console.error('[ai-spend-ledger] backoff check failed — failing open:', error.message);
+    return false;
+  }
+  return (data?.length ?? 0) > 0;
+}
+
+/**
+ * Orchestrates a cache-miss: circuit breaker → failure backoff → single-flight
+ * lock → generate. Fully injected so the race logic is unit-testable without
+ * Supabase/Anthropic.
  *
  * @internal Exported for tests only — production callers are getOrGenerate /
  * getOrGenerateMetro below.
  */
 export interface GenerationGate<T> {
   isCeilingTripped: () => Promise<boolean>;
+  /** SEC-7: this key failed recently — serve stale, don't pay again. */
+  isInFailureBackoff?: () => Promise<boolean>;
   tryAcquire: () => Promise<boolean>;
   release: () => Promise<void>;
   readCache: () => Promise<T | null>;
@@ -299,6 +387,9 @@ export async function runGenerationGate<T>(gate: GenerationGate<T>): Promise<T |
 
   // (c) Above the daily ceiling: stale/deterministic only, no Anthropic.
   if (await gate.isCeilingTripped()) return gate.readStale();
+
+  // SEC-7: a key that just produced a failed paid call waits out its backoff.
+  if (gate.isInFailureBackoff && (await gate.isInFailureBackoff())) return gate.readStale();
 
   // (a) Single flight. Losers wait for the winner's row instead of generating.
   if (!(await gate.tryAcquire())) {
@@ -426,6 +517,7 @@ export async function getOrGenerate(
   // ── 2. Cache miss: breaker → single-flight → generate (SEC-3) ────────────
   return runGenerationGate<GetOrGenerateLocationResult>({
     isCeilingTripped: () => isDailyCostCeilingTripped(supabase),
+    isInFailureBackoff: () => hasRecentGenerationFailure(supabase, promptHash),
     tryAcquire: () => acquireGenerationLock(supabase, promptHash),
     release: () => releaseGenerationLock(supabase, promptHash),
     readCache: () => readLocationCache(supabase, input, locationId, promptHash),
@@ -454,8 +546,8 @@ async function generateLocation(
       messages: [{ role: 'user', content: buildUserMessage(input) }],
     });
 
-    const rawText = response.content[0]?.type === 'text' ? response.content[0].text : '';
-    const interpretation = InterpretationSchema.parse(parseJson(rawText));
+    // The call is billed from here on. SEC-7: cost it before parsing so a
+    // validation failure is still recorded in the spend ledger.
     // SEC-6: tokens_in persists TOTAL input (uncached + cache write + cache
     // read) so /status reconciles with the Anthropic bill.
     const usage = usageFromResponse(response.usage);
@@ -464,6 +556,12 @@ async function generateLocation(
     const cacheCreated = usage.cacheCreationTokens;
     const cacheRead = usage.cacheReadTokens;
     const costUsd = estimateCostUsd(model, usage);
+    const paid: PaidCall = { kind: 'location', promptHash, model, usage, costUsd };
+
+    const rawText = response.content[0]?.type === 'text' ? response.content[0].text : '';
+    const interpretation = await parseOrRecordFailure(supabase, paid, () =>
+      InterpretationSchema.parse(parseJson(rawText)),
+    );
 
     // ── 3. Persist with race handling ────────────────────────────────────
     const { error: insertErr } = await supabase.from('ai_interpretations').insert({
@@ -479,13 +577,18 @@ async function generateLocation(
       cost_usd: costUsd,
     });
 
-    if (insertErr) {
-      // UNIQUE conflict — another writer won. Return its row; if that row has
-      // a legacy format (readLocationCache → null), fall through to the
-      // freshly generated result instead.
-      const winner = await readLocationCache(supabase, input, locationId, promptHash);
-      if (winner) return winner;
+    // UNIQUE conflict → another writer won; return its row. Any other insert
+    // error (or an unreadable winner) leaves the key uncached, so the call is
+    // recorded as persist_error and the key backs off instead of regenerating
+    // on every request (SEC-7). Either way we return the fresh result.
+    const winner = insertErr
+      ? await readLocationCache(supabase, input, locationId, promptHash)
+      : null;
+    if (insertErr && !winner) {
+      console.error('[get-or-generate] location persist failed:', insertErr.message);
     }
+    await recordSpend(supabase, paid, !insertErr || winner ? 'ok' : 'persist_error');
+    if (winner) return winner;
 
     return { kind: 'location', interpretation, source: 'generated', tokensIn, tokensOut, costUsd, cacheCreated, cacheRead, model };
   }
@@ -593,6 +696,7 @@ export async function getOrGenerateMetro(
   // ── 2. Cache miss: breaker → single-flight → generate (SEC-3) ────────────
   return runGenerationGate<GetOrGenerateMetroResult>({
     isCeilingTripped: () => isDailyCostCeilingTripped(supabase),
+    isInFailureBackoff: () => hasRecentGenerationFailure(supabase, promptHash),
     tryAcquire: () => acquireGenerationLock(supabase, promptHash),
     release: () => releaseGenerationLock(supabase, promptHash),
     readCache: () => readMetroCache(supabase, input, promptHash),
@@ -618,16 +722,21 @@ async function generateMetro(
       messages: [{ role: 'user', content: buildMetroUserMessage(input) }],
     });
 
-    const rawText = response.content[0]?.type === 'text' ? response.content[0].text : '';
-    // Strict validation — all b2 fields (activities, rapids_class, rapids_note) are required.
-    // If the AI omits them, this throws and the page renders without a metro summary.
-    const summary = MetroSummaryWriteSchema.parse(parseJson(rawText));
+    // Billed from here on — cost it before parsing (SEC-7; see generateLocation).
     const usage = usageFromResponse(response.usage);
     const tokensIn = totalInputTokens(usage);
     const tokensOut = usage.outputTokens;
     const cacheCreated = usage.cacheCreationTokens;
     const cacheRead = usage.cacheReadTokens;
     const costUsd = estimateCostUsd(model, usage);
+    const paid: PaidCall = { kind: 'metro', promptHash, model, usage, costUsd };
+
+    const rawText = response.content[0]?.type === 'text' ? response.content[0].text : '';
+    // Strict validation — all b2 fields (activities, rapids_class, rapids_note) are required.
+    // If the AI omits them, this throws and the page renders without a metro summary.
+    const summary = await parseOrRecordFailure(supabase, paid, () =>
+      MetroSummaryWriteSchema.parse(parseJson(rawText)),
+    );
 
     // ── 3. Persist with race handling ────────────────────────────────────
     const { error: insertErr } = await supabase.from('metro_summaries').insert({
@@ -652,10 +761,13 @@ async function generateMetro(
       cost_usd:     costUsd,
     });
 
-    if (insertErr) {
-      const winner = await readMetroCache(supabase, input, promptHash);
-      if (winner) return winner;
+    // Same conflict / persist_error handling as generateLocation (SEC-7).
+    const winner = insertErr ? await readMetroCache(supabase, input, promptHash) : null;
+    if (insertErr && !winner) {
+      console.error('[get-or-generate] metro persist failed:', insertErr.message);
     }
+    await recordSpend(supabase, paid, !insertErr || winner ? 'ok' : 'persist_error');
+    if (winner) return winner;
 
     return { kind: 'metro', summary, source: 'generated', tokensIn, tokensOut, costUsd, cacheCreated, cacheRead, model };
   }

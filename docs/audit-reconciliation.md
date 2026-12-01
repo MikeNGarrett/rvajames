@@ -544,6 +544,8 @@ SECURITY AUDIT 2026-06-09 — HIGH PRIORITY ROUND (do before other follow-ups)
               non-sensitive columns if a client read exists — confirm first).
               RLS-policy migration only.
 
+RESOLVED 2026-12-01 as SEC-6 (4181c08) + SEC-7 (ledger, migration 0024) — see
+           docs/security-audit-2026-12-01.md. Original entry kept below for history.
 FOLLOW-UP  AI cost_usd calculation is wrong — negative + uncounted cache writes (task #52, 2026-06-09)
            User-reported 2026-06-09: /status "AI usage today" shows "Cost today
            $-0.0102" (NEGATIVE) vs ~$0.37 on the real Anthropic dashboard;

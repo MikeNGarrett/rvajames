@@ -185,6 +185,48 @@ export type Database = {
           },
         ]
       }
+      ai_spend_ledger: {
+        Row: {
+          cache_read_tokens: number
+          cache_write_tokens: number
+          cost_usd: number
+          created_at: string
+          id: number
+          input_tokens: number
+          kind: string
+          model: string
+          outcome: string
+          output_tokens: number
+          prompt_hash: string
+        }
+        Insert: {
+          cache_read_tokens: number
+          cache_write_tokens: number
+          cost_usd: number
+          created_at?: string
+          id?: never
+          input_tokens: number
+          kind: string
+          model: string
+          outcome: string
+          output_tokens: number
+          prompt_hash: string
+        }
+        Update: {
+          cache_read_tokens?: number
+          cache_write_tokens?: number
+          cost_usd?: number
+          created_at?: string
+          id?: never
+          input_tokens?: number
+          kind?: string
+          model?: string
+          outcome?: string
+          output_tokens?: number
+          prompt_hash?: string
+        }
+        Relationships: []
+      }
       conditions_snapshots: {
         Row: {
           air_temp_f: number | null

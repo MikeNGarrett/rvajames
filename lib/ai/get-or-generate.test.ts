@@ -123,3 +123,48 @@ describe('runGenerationGate — SEC-3 acceptance: N concurrent misses → 1 call
     expect(results.every((r) => r === 'RESULT')).toBe(true);
   });
 });
+
+describe('runGenerationGate — SEC-7 failure backoff', () => {
+  it('serves stale without locking or generating while the key is in backoff', async () => {
+    const gate = makeGate({ isInFailureBackoff: vi.fn().mockResolvedValue(true) });
+    expect(await runGenerationGate(gate)).toBe('STALE');
+    expect(gate.tryAcquire).not.toHaveBeenCalled();
+    expect(gate.generate).not.toHaveBeenCalled();
+  });
+
+  it('generates normally when the key is not in backoff', async () => {
+    const gate = makeGate({ isInFailureBackoff: vi.fn().mockResolvedValue(false) });
+    expect(await runGenerationGate(gate)).toBe('GENERATED');
+    expect(gate.generate).toHaveBeenCalledOnce();
+  });
+
+  it('checks the daily ceiling before the backoff (one fewer query when tripped)', async () => {
+    const isInFailureBackoff = vi.fn().mockResolvedValue(false);
+    const gate = makeGate({
+      isCeilingTripped: vi.fn().mockResolvedValue(true),
+      isInFailureBackoff,
+    });
+    expect(await runGenerationGate(gate)).toBe('STALE');
+    expect(isInFailureBackoff).not.toHaveBeenCalled();
+  });
+
+  it('a repeatedly failing key costs one call, then backs off', async () => {
+    // Simulates the ledger: the first generate() fails validation and is
+    // recorded; every later request sees the failure row and serves stale.
+    let failureRecorded = false;
+    const generate = vi.fn().mockImplementation(async () => {
+      failureRecorded = true;
+      throw new Error('ZodError: rapids_note too long');
+    });
+    const requests = Array.from({ length: 10 }, () =>
+      makeGate({
+        isInFailureBackoff: vi.fn().mockImplementation(async () => failureRecorded),
+        generate,
+      }),
+    );
+    for (const gate of requests) {
+      expect(await runGenerationGate(gate)).toBe('STALE');
+    }
+    expect(generate).toHaveBeenCalledOnce();
+  });
+});
