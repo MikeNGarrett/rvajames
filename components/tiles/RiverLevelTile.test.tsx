@@ -163,7 +163,7 @@ describe('RiverLevelTile', () => {
           location={makeLocation({
             deterministicStatus: { status: 'closed', label: 'Closed', reason: 'Park closure' },
             waterQuality: { status: 'safe', ecoliCfuPer100ml: 10 },
-            upstreamCso: { count: 0, mostRecentAt: null, outfalls: [] },
+            upstreamCso: { count: 0, mostRecentAt: null, outfalls: [], statusUnavailable: false },
           })}
           dateStr="2026-06-04"
           ageBucket="6-9"

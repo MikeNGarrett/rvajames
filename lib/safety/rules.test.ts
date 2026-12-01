@@ -11,6 +11,7 @@ import {
   type ColdTier,
   type OperationalStatusOverride,
   RIVER_LEVEL_UNAVAILABLE,
+  CSO_STATUS_UNAVAILABLE,
   type NonRiverwideInput,
   HEADLINES,
   happinessAdvisorySeverity,
@@ -487,7 +488,7 @@ describe('combinedLocationStatus', () => {
       [{ kind: 'cso_overflow', severity: 'high', headline: 'CSO active' }],
       'belle-isle',
       null,
-      { count: 0, mostRecentAt: null, outfalls: [] },
+      { count: 0, mostRecentAt: null, outfalls: [], statusUnavailable: false },
       ['swimming'],
     );
     expect(result.status).toBe('safe');
@@ -645,6 +646,7 @@ describe('combinedLocationStatus', () => {
     outfalls: [
       { name: 'Manchester CSO', csoOccurredAt: '2026-05-28T10:00:00Z', hoursAgo: 2 },
     ],
+    statusUnavailable: false,
   };
 
   it('swimming location + upstreamCso.count > 0 → danger (no swimming)', () => {
@@ -1541,7 +1543,7 @@ describe('combinedLocationStatus — cold season, scoping, coherence', () => {
   });
 
   it('CSO uses real activities: Pump House (hike only) gets caution, not "no swimming"', () => {
-    const cso = { count: 1, mostRecentAt: '2026-11-02T10:00:00Z', outfalls: [] };
+    const cso = { count: 1, mostRecentAt: '2026-11-02T10:00:00Z', outfalls: [], statusUnavailable: false };
     const pump = combinedLocationStatus({
       ...base, locationSlug: 'pump-house', activitySlugs: ['hike'], upstreamCso: cso,
     });
@@ -1793,5 +1795,59 @@ describe('missing Westham gage → "river level unavailable", never low/normal',
     });
     expect(r).toMatchObject({ status: 'caution', label: 'Level unavailable' });
     expect(r.reason).toMatch(/River level unavailable/);
+  });
+});
+
+// ─── Overflow status unavailable (2026-11-30): never a silent "no overflows" ─
+
+describe('overflow status unavailable → caution, never "no overflows upstream"', () => {
+  const unknown = { count: 0, mostRecentAt: null, outfalls: [], statusUnavailable: true };
+  const card = {
+    metro: { gageFt: 3.0 },
+    advisories: [] as Array<{ kind: string; severity: string; headline: string; location_ids?: string[] }>,
+    locationId: 'loc-belle',
+    locationSlug: 'belle-isle',
+    activitySlugs: ['swim', 'wade', 'rock-hop', 'hike'],
+    water: water(78),
+  };
+
+  it('swim spot card: caution, labelled, instead of "Good conditions"', () => {
+    const r = combinedLocationStatus({ ...card, upstreamCso: unknown });
+    expect(r).toMatchObject({ status: 'caution', label: 'Overflow data unavailable' });
+    expect(r.reason).toContain(CSO_STATUS_UNAVAILABLE);
+  });
+
+  it('hike-only card is unaffected (no water contact there)', () => {
+    const r = combinedLocationStatus({ ...card, locationSlug: 'pump-house', activitySlugs: ['hike'], upstreamCso: unknown });
+    expect(r.status).toBe('safe');
+  });
+
+  it('a known overflow still wins: danger, "no swimming"', () => {
+    const r = combinedLocationStatus({ ...card, upstreamCso: { ...unknown, count: 1, mostRecentAt: '2026-07-01T10:00:00Z' } });
+    expect(r).toMatchObject({ status: 'danger', label: 'Sewer overflow' });
+  });
+
+  it('chips: swimming and wading capped at caution with the reason; hiking untouched', () => {
+    const ctx = { ...baseInput, csoStatusUnavailable: true };
+    const sw = rwFind(riverWideActivityStatuses({ ...ctx, upriverGageFt: 3.0 }), 'swimming');
+    expect(sw?.status).toBe('caution');
+    expect(sw?.baseReason).toMatch(/^Overflow status unavailable — skip swimming/);
+    expect(rwFind(riverWideActivityStatuses({ ...ctx, upriverGageFt: 3.0 }), 'hiking')?.status).toBe('safe');
+    const wade = nonRiverwideActivityVerdict('wade', { ...ctx, gageFt: 3.0 });
+    expect(wade.status).toBe('caution');
+    expect(wade.baseReason).toMatch(/^Overflow status unavailable — skip water play/);
+  });
+
+  it('a known overflow overrides the unknown-status caution (deny)', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, activeCSOAdvisory: true, csoStatusUnavailable: true, upriverGageFt: 3.0 });
+    expect(rwFind(r, 'swimming')).toMatchObject({ status: 'deny', baseReason: expect.stringMatching(/Sewer overflow upstream/) });
+  });
+
+  it('cold water still explains winter: swim deny keeps its cold-water reason', () => {
+    const r = riverWideActivityStatuses({
+      ...baseInput, water: water(42, '2027-01-10'), csoStatusUnavailable: true, upriverGageFt: 3.0,
+    });
+    expect(rwFind(r, 'swimming')?.status).toBe('deny');
+    expect(rwFind(r, 'swimming')?.baseReason).not.toContain(CSO_STATUS_UNAVAILABLE);
   });
 });

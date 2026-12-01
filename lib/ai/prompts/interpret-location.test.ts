@@ -592,3 +592,25 @@ describe('computeLocationHashForTest — cold-season keys', () => {
     expect(computeLocationHashForTest({ ...base, cold: { tier: 'frost', message: 'x' } })).not.toBe(h);
   });
 });
+
+describe('buildUserMessage / hash — overflow status unavailable', () => {
+  const unknown = { count: 0, mostRecentAt: null, statusUnavailable: true };
+
+  it('tells the AI the status is unavailable and forbids "no overflows"', () => {
+    const msg = buildUserMessage({ ...baseInput, upstreamCso: unknown });
+    expect(msg).toContain('STATUS UNAVAILABLE');
+    expect(msg).toContain('Do NOT say there are no overflows upstream');
+    expect(msg).not.toContain('no active events in past 72h');
+  });
+
+  it('changes the cache key (a cached "no overflows" narrative is not reused)', () => {
+    const clear = computeLocationHashForTest({ ...baseInput, upstreamCso: null });
+    expect(computeLocationHashForTest({ ...baseInput, upstreamCso: unknown })).not.toBe(clear);
+  });
+
+  it('leaves existing confirmed-clear hashes unchanged', () => {
+    const before = computeLocationHashForTest({ ...baseInput, upstreamCso: { count: 0, mostRecentAt: null } });
+    const after = computeLocationHashForTest({ ...baseInput, upstreamCso: { count: 0, mostRecentAt: null, statusUnavailable: false } });
+    expect(after).toBe(before);
+  });
+});

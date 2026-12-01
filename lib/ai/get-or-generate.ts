@@ -146,6 +146,9 @@ function computeLocationHash(input: InterpretLocationInput): string {
     // without over-fragmenting the cache on outfall-array reorderings.
     upstreamCsoCount: input.upstreamCso?.count ?? 0,
     upstreamCsoMostRecentAt: input.upstreamCso?.mostRecentAt ?? null,
+    // Present only when true, so confirmed-clear hashes (and their cached
+    // narratives) are unchanged.
+    ...(input.upstreamCso?.statusUnavailable ? { upstreamCsoUnavailable: true } : {}),
   }));
 }
 
@@ -177,6 +180,8 @@ function computeMetroHash(input: MetroSummaryInput): string {
     airTempF: quantize(input.airTempF, QUANT.tempF),
     rain48hIn: quantize(input.rain48hIn ?? 0, QUANT.precipIn),
     activeCSOAdvisory: input.activeCSOAdvisory ?? false,
+    // Only when true, so confirmed-clear hashes (and cached rows) don't change.
+    ...(input.csoStatusUnavailable ? { csoStatusUnavailable: true } : {}),
     advisories: [...input.activeAdvisoryHeadlines].sort(),
     // Closure changes naturally invalidate the cache — no manual version bump needed
     closures: (input.activeClosures ?? [])

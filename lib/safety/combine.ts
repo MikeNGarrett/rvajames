@@ -17,6 +17,7 @@ export type VerdictSource =
   | 'flood'          // flood stage, location flood closure, gage deny
   | 'river-unknown'  // river level unavailable (gauge not reporting / stale)
   | 'water-quality'  // CSO, bacteria exceedance, rain hold
+  | 'cso-unknown'    // overflow status unavailable (failed read / missed check)
   | 'cold-water'
   | 'exposure'       // ice / cold air near the river
   | 'untested'       // off-season: no bacteria testing (a standing caution)
@@ -41,11 +42,14 @@ export const SOURCE_RANK: Record<VerdictSource, number> = {
   'river-unknown': 5,
   'water-quality': 6,
   'cold-water':    7,
-  exposure:        8,
-  untested:        9,
-  watch:           10,
-  heat:            11,
-  gage:            12,
+  // Overflow status unknown (failed read / an outfall missed the last check):
+  // below the known hazards above, above ice, off-season and weather notes.
+  'cso-unknown':   8,
+  exposure:        9,
+  untested:        10,
+  watch:           11,
+  heat:            12,
+  gage:            13,
 };
 
 export interface Contribution<S extends string> {

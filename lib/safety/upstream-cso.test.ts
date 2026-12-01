@@ -211,3 +211,108 @@ describe('getUpstreamCsoForLocation — forSelectedDate', () => {
     expect(result.mostRecentAt).toBe(newer);
   });
 });
+
+// ── Overflow status unavailable (2026-11-30) ──────────────────────────────────
+
+import {
+  unreportedOutfalls, csoFeedUnavailable, csoActivityFlags, type CsoFeed,
+} from './upstream-cso';
+
+describe('unreportedOutfalls / csoFeedUnavailable', () => {
+  const NOW = Date.parse('2026-12-01T12:00:00Z');
+  const fresh = '2026-12-01T06:00:40Z';  // 6 h old
+  const stale = '2026-11-30T18:00:40Z';  // 18 h old — missed the 06:00 check
+  const feed: CsoFeed = [
+    { name: 'CSO 20', lng: -77.4945, observedAt: fresh },
+    { name: 'CSO 15', lng: -77.4576, observedAt: stale },
+    { name: 'CSO 6',  lng: -77.4318, observedAt: null },
+  ];
+
+  it('lists only upstream outfalls that are stale or never reported', () => {
+    expect(unreportedOutfalls(feed, -77.47, NOW)).toEqual([]);              // Texas Beach: only CSO 20 upstream
+    expect(unreportedOutfalls(feed, -77.4478, NOW)).toEqual(['CSO 15']);   // North Point Beach
+    expect(unreportedOutfalls(feed, -77.40, NOW)).toEqual(['CSO 15', 'CSO 6']);
+  });
+
+  it('a spot with nothing upstream is never "unavailable" while the read works', () => {
+    expect(unreportedOutfalls(feed, -77.55, NOW)).toEqual([]);
+  });
+
+  it('a failed read or an empty catalog can vouch for nothing', () => {
+    expect(unreportedOutfalls(null, -77.47, NOW)).toBeNull();
+    expect(unreportedOutfalls([], -77.47, NOW)).toBeNull();
+    expect(csoFeedUnavailable(null, NOW)).toBe(true);
+    expect(csoFeedUnavailable([], NOW)).toBe(true);
+  });
+
+  it('river-wide: any stale mainstem outfall makes the status unavailable', () => {
+    expect(csoFeedUnavailable(feed, NOW)).toBe(true);
+    expect(csoFeedUnavailable([feed[0]], NOW)).toBe(false);
+  });
+
+  it('13 h window: the 12-hourly scrape plus an hour of slack', () => {
+    const at = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
+    expect(unreportedOutfalls([{ name: 'A', lng: -77.5, observedAt: at(12.9) }], null, NOW)).toEqual([]);
+    expect(unreportedOutfalls([{ name: 'A', lng: -77.5, observedAt: at(13.1) }], null, NOW)).toEqual(['A']);
+  });
+});
+
+describe('getUpstreamCsoForLocation — statusUnavailable', () => {
+  afterEach(() => vi.clearAllMocks());
+  const freshFeed = (lng: number): Promise<CsoFeed> =>
+    Promise.resolve([{ name: 'CSO X', lng, observedAt: new Date().toISOString() }]);
+  const staleFeed = (lng: number): Promise<CsoFeed> =>
+    Promise.resolve([{ name: 'CSO X', lng, observedAt: new Date(Date.now() - 20 * 3_600_000).toISOString() }]);
+
+  it('confirmed clear: no rows and every upstream outfall reported', async () => {
+    vi.mocked(createServerClient).mockResolvedValue(makeMockClient([]) as never);
+    const r = await getUpstreamCsoForLocation(LOCATION_LNG, 72, undefined, freshFeed(UPSTREAM_LNG));
+    expect(r).toMatchObject({ count: 0, statusUnavailable: false });
+  });
+
+  it('an upstream outfall that missed the last check → unavailable, not "no overflows"', async () => {
+    vi.mocked(createServerClient).mockResolvedValue(makeMockClient([]) as never);
+    const r = await getUpstreamCsoForLocation(LOCATION_LNG, 72, undefined, staleFeed(UPSTREAM_LNG));
+    expect(r).toMatchObject({ count: 0, statusUnavailable: true });
+  });
+
+  it('a stale outfall DOWNSTREAM does not affect this spot', async () => {
+    vi.mocked(createServerClient).mockResolvedValue(makeMockClient([]) as never);
+    const r = await getUpstreamCsoForLocation(LOCATION_LNG, 72, undefined, staleFeed(-77.40));
+    expect(r.statusUnavailable).toBe(false);
+  });
+
+  it('a failed advisory read → unavailable (was a silent count 0)', async () => {
+    vi.mocked(createServerClient).mockResolvedValue(makeMockClient([], { message: 'timeout' }) as never);
+    const r = await getUpstreamCsoForLocation(LOCATION_LNG, 72, undefined, freshFeed(UPSTREAM_LNG));
+    expect(r).toMatchObject({ count: 0, statusUnavailable: true });
+  });
+
+  it('a failed outfall read → unavailable', async () => {
+    vi.mocked(createServerClient).mockResolvedValue(makeMockClient([]) as never);
+    const r = await getUpstreamCsoForLocation(LOCATION_LNG, 72, undefined, Promise.resolve(null));
+    expect(r.statusUnavailable).toBe(true);
+  });
+
+  it('known overflows are still counted when another monitor is stale', async () => {
+    const rows = [makeRow('CSO Y', UPSTREAM_LNG, true, RECENT)];
+    vi.mocked(createServerClient).mockResolvedValue(makeMockClient(rows) as never);
+    const r = await getUpstreamCsoForLocation(LOCATION_LNG, 72, undefined, staleFeed(UPSTREAM_LNG));
+    expect(r).toMatchObject({ count: 1, statusUnavailable: true });
+  });
+});
+
+describe('csoActivityFlags', () => {
+  const sig = (count: number, statusUnavailable: boolean) =>
+    ({ count, mostRecentAt: null, outfalls: [], statusUnavailable });
+
+  it('a known overflow wins over an unknown status', () => {
+    expect(csoActivityFlags(sig(2, true))).toEqual({ activeCSOAdvisory: true, csoStatusUnavailable: false });
+  });
+  it('unknown status with nothing known', () => {
+    expect(csoActivityFlags(sig(0, true))).toEqual({ activeCSOAdvisory: false, csoStatusUnavailable: true });
+  });
+  it('confirmed clear (null signal)', () => {
+    expect(csoActivityFlags(null)).toEqual({ activeCSOAdvisory: false, csoStatusUnavailable: false });
+  });
+});

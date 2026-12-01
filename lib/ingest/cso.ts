@@ -49,6 +49,7 @@ import {
   selectAdvisoryBranch,
   advisoryEffectiveTo,
   resolveCurrentOverflow,
+  type EmNetSite,
 } from './cso-emnet';
 
 /**
@@ -148,8 +149,12 @@ export async function runCsoIngestion(): Promise<RunResult> {
           // against EmNet's stuck-true flag (CSO 12, 2026-06-30): an active flag
           // with a stale occurrence isn't a live discharge, so resolveCurrentOverflow
           // stores false — otherwise the "actively discharging" count zombies too.
-          current_overflow: resolveCurrentOverflow(site.overflow, site.csoLastOccurrence, CSO_WINDOW_HOURS),
-          current_overflow_observed_at: now,
+          //
+          // Only stamped when EmNet actually reported this site. An unreported
+          // site keeps its previous value and observed-at time, so readers see
+          // it as stale ("Overflow status unavailable") instead of freshly
+          // confirmed clear. The upsert only updates the columns it sends.
+          ...outfallStatusColumns(site, now),
         },
         { onConflict: 'emnet_id' },
       )
@@ -288,5 +293,35 @@ export async function runCsoIngestion(): Promise<RunResult> {
       `${activeOverflowCount} actively-discharging mainstem sites).`,
   );
 
-  return { ok: true, rowsWritten };
+  // A partial scrape still writes what it got (ok), but says what's missing so
+  // the status page shows it as degraded rather than a clean green run.
+  const partial = partialCoverageError(sites);
+  return partial ? { ok: true, rowsWritten, error: partial } : { ok: true, rowsWritten };
+}
+
+/**
+ * The overflow-status columns for one site, or nothing when EmNet didn't
+ * report it this run (so the stored observed-at time ages out). Exported for
+ * tests.
+ */
+export function outfallStatusColumns(
+  site: Pick<EmNetSite, 'overflow' | 'csoLastOccurrence' | 'reported'>,
+  now: string,
+): { current_overflow?: boolean | null; current_overflow_observed_at?: string } {
+  if (!site.reported) return {};
+  return {
+    current_overflow: resolveCurrentOverflow(site.overflow, site.csoLastOccurrence, CSO_WINDOW_HOURS),
+    current_overflow_observed_at: now,
+  };
+}
+
+/**
+ * "Partial: 2 of 24 James mainstem outfalls did not report (CSO 6, CSO 40)",
+ * or null when every mainstem outfall reported. Exported for tests.
+ */
+export function partialCoverageError(sites: Pick<EmNetSite, 'name' | 'affectsJamesMainstem' | 'reported'>[]): string | null {
+  const mainstem = sites.filter((s) => s.affectsJamesMainstem);
+  const missing = mainstem.filter((s) => !s.reported).map((s) => s.name);
+  if (missing.length === 0) return null;
+  return `Partial: ${missing.length} of ${mainstem.length} James mainstem outfalls did not report (${missing.join(', ')})`;
 }

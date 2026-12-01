@@ -21,6 +21,81 @@ export interface UpstreamCsoSignal {
   count: number;
   mostRecentAt: string | null;
   outfalls: UpstreamCsoOutfall[];
+  /**
+   * True when "no overflows upstream" can't be confirmed: the advisory or
+   * outfall read failed, or an upstream outfall missed the latest EmNet check
+   * (status older than dataFreshness.csoStatusMaxAgeHours). Known overflows
+   * are still counted; this only says the count may be incomplete.
+   */
+  statusUnavailable: boolean;
+}
+
+/** One James-mainstem outfall's last confirmed status time. */
+export interface CsoFeedOutfall {
+  name: string;
+  lng: number;
+  /** cso_outfalls.current_overflow_observed_at — null = never reported. */
+  observedAt: string | null;
+}
+
+/** Mainstem outfalls, or null when the read failed. */
+export type CsoFeed = CsoFeedOutfall[] | null;
+
+/**
+ * Reads every James-mainstem outfall's last-observed time. One read per
+ * request: callers that check many locations share the promise.
+ */
+export async function getCsoFeed(): Promise<CsoFeed> {
+  try {
+    const supabase = await createServerClient('anon');
+    const { data, error } = await supabase
+      .from('cso_outfalls')
+      .select('name, lng, current_overflow_observed_at')
+      .eq('affects_james_mainstem', true);
+    if (error || !Array.isArray(data)) return null;
+    return data.map((r) => ({ name: r.name, lng: r.lng, observedAt: r.current_overflow_observed_at }));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Names of mainstem outfalls whose status we can't vouch for: never
+ * reported, or older than the freshness window (the scrape runs every 12 h,
+ * so the window is 13 h). `locationLng` limits it to outfalls upstream of a
+ * spot; omit it for the whole river.
+ *
+ * A failed read or an empty catalog returns null — nothing can be vouched for.
+ */
+export function unreportedOutfalls(
+  feed: CsoFeed,
+  locationLng?: number | null,
+  now: number = Date.now(),
+): string[] | null {
+  if (!feed || feed.length === 0) return null;
+  const maxAgeMs = thresholds.dataFreshness.csoStatusMaxAgeHours * 3_600_000;
+  return feed
+    .filter((o) => locationLng == null || o.lng < locationLng)
+    .filter((o) => !o.observedAt || now - new Date(o.observedAt).getTime() > maxAgeMs)
+    .map((o) => o.name);
+}
+
+/** True when the river-wide overflow picture can't be confirmed. */
+export function csoFeedUnavailable(feed: CsoFeed, now: number = Date.now()): boolean {
+  const missing = unreportedOutfalls(feed, null, now);
+  return missing === null || missing.length > 0;
+}
+
+/**
+ * The two per-location flags the verdicts read. A known overflow wins; the
+ * "unavailable" caution only applies when nothing is known to be overflowing.
+ */
+export function csoActivityFlags(signal: UpstreamCsoSignal | null): {
+  activeCSOAdvisory: boolean;
+  csoStatusUnavailable: boolean;
+} {
+  const active = (signal?.count ?? 0) > 0;
+  return { activeCSOAdvisory: active, csoStatusUnavailable: !active && (signal?.statusUnavailable ?? false) };
 }
 
 /**
@@ -45,11 +120,17 @@ export function addOneDayISO(dateStr: string): string {
  * than a now()-anchored window.
  *
  * Returns { count: 0, mostRecentAt: null, outfalls: [] } when no matches.
+ * A failed advisory read, a failed outfall read, or an upstream outfall that
+ * missed the latest check sets statusUnavailable — never a silent "no
+ * overflows upstream".
+ *
+ * `feed` lets a caller checking many locations share one outfall read.
  */
 export async function getUpstreamCsoForLocation(
   locationLng: number,
   windowHours = thresholds.cso.swim_hold_hours,
   forSelectedDate?: string,
+  feed: Promise<CsoFeed> = getCsoFeed(),
 ): Promise<UpstreamCsoSignal> {
   const supabase = await createServerClient('anon');
 
@@ -89,13 +170,19 @@ export async function getUpstreamCsoForLocation(
     query = query.gt('effective_from', windowStart);
   }
 
-  const { data, error } = await query
-    .lt('cso_outfalls.lng', locationLng)
-    .eq('cso_outfalls.affects_james_mainstem', true)
-    .order('effective_from', { ascending: false });
+  const [{ data, error }, outfallFeed] = await Promise.all([
+    query
+      .lt('cso_outfalls.lng', locationLng)
+      .eq('cso_outfalls.affects_james_mainstem', true)
+      .order('effective_from', { ascending: false }),
+    feed,
+  ]);
+
+  const unreported = unreportedOutfalls(outfallFeed, locationLng);
+  const statusUnavailable = Boolean(error) || unreported === null || unreported.length > 0;
 
   if (error || !data?.length) {
-    return { count: 0, mostRecentAt: null, outfalls: [] };
+    return { count: 0, mostRecentAt: null, outfalls: [], statusUnavailable };
   }
 
   const outfalls: UpstreamCsoOutfall[] = data.map((row) => {
@@ -115,5 +202,6 @@ export async function getUpstreamCsoForLocation(
     count: outfalls.length,
     mostRecentAt: outfalls[0]?.csoOccurredAt ?? null,
     outfalls,
+    statusUnavailable,
   };
 }

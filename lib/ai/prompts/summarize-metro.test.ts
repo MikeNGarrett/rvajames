@@ -447,3 +447,21 @@ describe('buildMetroUserMessage — river level unavailable', () => {
     expect(msg).toMatch(/slug: "swimming", status: "caution", baseReason: "River level unavailable/);
   });
 });
+
+describe('buildMetroUserMessage — overflow status unavailable', () => {
+  const unknown = { ...baseMetroInput, date: '2026-07-15', csoStatusUnavailable: true };
+
+  it('never claims "no active overflows"; swimming baseline is caution', () => {
+    const msg = buildMetroUserMessage(unknown);
+    expect(msg).toContain('STATUS UNAVAILABLE');
+    expect(msg).not.toContain('no active overflows');
+    expect(msg).toContain('Active CSO overflow advisory: UNKNOWN');
+    expect(msg).toMatch(/slug: "swimming", status: "caution", baseReason: "Overflow status unavailable/);
+  });
+
+  it('changes the metro cache key; false leaves it unchanged', () => {
+    const base = { ...baseMetroInput, date: '2026-07-15' };
+    expect(computeMetroHashForTest(unknown)).not.toBe(computeMetroHashForTest(base));
+    expect(computeMetroHashForTest({ ...base, csoStatusUnavailable: false })).toBe(computeMetroHashForTest(base));
+  });
+});

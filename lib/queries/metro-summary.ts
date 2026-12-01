@@ -147,6 +147,7 @@ export async function getMetroSummary(
     daysOut,
     rain48hIn:             ctx.rain48hIn, // measured, same value the chips use (#51)
     activeCSOAdvisory,
+    csoStatusUnavailable:  !activeCSOAdvisory && csoState.statusUnavailable,
     activeClosures,
     cso,
   };

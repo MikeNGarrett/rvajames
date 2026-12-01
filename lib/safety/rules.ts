@@ -168,6 +168,11 @@ export interface ActivityContext {
   rain48hIn:         number;
   /** Per-location: an active overflow UPSTREAM of this spot. */
   activeCSOAdvisory: boolean;
+  /**
+   * "No overflows upstream" can't be confirmed (failed read, or an upstream
+   * outfall missed the latest check). Caps water contact at caution.
+   */
+  csoStatusUnavailable?: boolean;
   bacterialAdvisoryActive?: boolean;
   /** Off-season: no bacteria testing — water contact can't be called safe. */
   waterQualityUntested?: boolean;
@@ -190,6 +195,9 @@ export interface RiverwideInput extends ActivityContext {
   upriverGageFt: number | null;
 }
 
+/** Shown wherever the overflow check can't be confirmed. */
+export const CSO_STATUS_UNAVAILABLE = 'Overflow status unavailable';
+
 /** Shown wherever an in-water verdict can't use the river level. */
 export const RIVER_LEVEL_UNAVAILABLE = 'River level unavailable — check the current before getting in';
 
@@ -211,6 +219,13 @@ function waterContactContributions(slug: string, ctx: ActivityContext): AC[] {
   const out: AC[] = [];
   if (ctx.activeCSOAdvisory) {
     out.push({ status: 'deny', source: 'water-quality', reason: `Sewer overflow upstream — ${what} for 72 h` });
+  } else if (ctx.csoStatusUnavailable) {
+    out.push({
+      status: 'caution', source: 'cso-unknown',
+      reason: isSwim
+        ? `${CSO_STATUS_UNAVAILABLE} — skip swimming for 3 days after rain`
+        : `${CSO_STATUS_UNAVAILABLE} — skip water play for 3 days after rain`,
+    });
   }
   if (ctx.rain48hIn >= thresholds.riverWideActivities.swimming.rain48hTriggerIn) {
     out.push({
@@ -618,10 +633,18 @@ export function combinedLocationStatus(input: LocationStatusInput): CombinedStat
   // 4. CSO — per-location via the upstream signal (contamination flows
   //    downstream). Swim spots → no swimming (danger); everywhere else →
   //    avoid water contact (caution). Swim spots come from real activities.
+  //    Unknown status (failed read / an upstream outfall missed the last
+  //    check) caps water-contact spots at caution — never "no overflows".
   if ((input.upstreamCso?.count ?? 0) > 0) {
     c.push(hasSwim
       ? { status: 'danger', source: 'water-quality', reason: 'Sewer overflow upstream — no swimming for 72 h', label: 'Sewer overflow' }
       : { status: 'caution', source: 'water-quality', reason: 'Sewer overflow upstream — avoid water contact for 72 h', label: 'Sewer overflow' });
+  } else if (input.upstreamCso?.statusUnavailable && activitySlugs.some((s) => WATER_CONTACT_SLUGS.has(s))) {
+    c.push({
+      status: 'caution', source: 'cso-unknown',
+      reason: `${CSO_STATUS_UNAVAILABLE} — skip water contact for 3 days after rain`,
+      label: 'Overflow data unavailable',
+    });
   }
 
   // 5. Post-rain swim hold — only where people get in the water (a hike-only

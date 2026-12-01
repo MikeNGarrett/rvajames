@@ -243,6 +243,15 @@ describe('joinEmnetData — overflow field', () => {
     expect(sites).toHaveLength(1);
     expect(sites[0].overflow).toBeNull();
   });
+
+  it('marks a site reported only when EmNet returned its analysis results', () => {
+    const withResult = new Map([
+      [42, { analysis_configuration_id: 42, analysis_results: { analysis_results: { cso_active_overflow: false } } }],
+    ]);
+    expect(joinEmnetData([vSite], [inode], withResult)[0].reported).toBe(true);
+    // The poll timed out before this site reported — unknown, not "clear".
+    expect(joinEmnetData([vSite], [inode], new Map())[0].reported).toBe(false);
+  });
 });
 
 // ── selectAdvisoryBranch (sub-goal 94) ────────────────────────────────────────

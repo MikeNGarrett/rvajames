@@ -89,6 +89,12 @@ export interface EmNetSite {
   affectsJamesMainstem: boolean;
   csoLastOccurrence: string | null;
   overflow: boolean | null;
+  /**
+   * EmNet returned this site's analysis results in this scrape. False when
+   * the poll timed out before the site reported: its overflow state is
+   * unknown, and must not be stamped as freshly observed.
+   */
+  reported: boolean;
 }
 
 // ── Pure helper functions (exported for unit tests) ───────────────────────────
@@ -375,6 +381,7 @@ export function joinEmnetData(
       affectsJamesMainstem: isJamesMainstem(bodies),
       csoLastOccurrence,
       overflow,
+      reported: innerResults != null,
     });
   }
 

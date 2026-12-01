@@ -107,14 +107,15 @@ export default async function StatusPage() {
             >
               <span
                 className={`flex-shrink-0 w-2.5 h-2.5 rounded-full ${
-                  !run ? 'bg-border' : run.ok ? 'bg-status-safe' : 'bg-status-danger'
+                  // ok + error = a partial run (e.g. some CSO monitors didn't report): degraded, amber.
+                  !run ? 'bg-border' : !run.ok ? 'bg-status-danger' : run.error ? 'bg-status-caution' : 'bg-status-safe'
                 }`}
                 aria-hidden
               />
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-medium text-text">{SOURCE_LABELS[source]}</p>
                 {run?.error && (
-                  <p className="text-xs text-status-danger-fg truncate">{run.error}</p>
+                  <p className={`text-xs truncate ${run.ok ? 'text-status-caution-fg' : 'text-status-danger-fg'}`}>{run.error}</p>
                 )}
               </div>
               <div className="text-right flex-shrink-0">

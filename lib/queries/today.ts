@@ -31,7 +31,10 @@ import {
 } from '@/lib/safety/location-activities';
 import { formatRichmondDate, richmondUtcOffset } from '@/lib/utils/date-tz';
 import { isInWindow } from '@/lib/queries/date-range';
-import { getUpstreamCsoForLocation, addOneDayISO, type UpstreamCsoSignal } from '@/lib/safety/upstream-cso';
+import {
+  getUpstreamCsoForLocation, getCsoFeed, csoFeedUnavailable, csoActivityFlags, addOneDayISO,
+  type UpstreamCsoSignal,
+} from '@/lib/safety/upstream-cso';
 import thresholds from '@/lib/safety/thresholds.json';
 
 export interface DeterministicStatus {
@@ -115,6 +118,12 @@ export interface CsoState {
     /** True if any matching advisory is from a James mainstem outfall */
     anyAffectsJamesMainstem: boolean;
   };
+  /**
+   * True when "no overflows" can't be claimed river-wide: a CSO read failed,
+   * or a mainstem outfall missed the latest EmNet check. Known overflows are
+   * still counted above.
+   */
+  statusUnavailable: boolean;
 }
 
 export interface TodayData {
@@ -246,10 +255,19 @@ export function buildAdvisoryDateFilter(dateStr: string): { fromLt: string; toGt
   };
 }
 
+/**
+ * A location carries its upstream signal when there's something to say:
+ * overflows upstream, or a status we couldn't confirm. null = confirmed clear.
+ */
+function keepCsoSignal(signal: UpstreamCsoSignal): UpstreamCsoSignal | null {
+  return signal.count > 0 || signal.statusUnavailable ? signal : null;
+}
+
 /** Empty CsoState — used when there's no data or as a safe default. */
 const EMPTY_CSO_STATE: CsoState = {
   activelyDischarging:       { count: 0, observedAt: null, hoursStale: null },
   advisoriesOnSelectedDate:  { count: 0, windowEndsAt: null, anyAffectsJamesMainstem: false },
+  statusUnavailable:         false,
 };
 
 /**
@@ -271,7 +289,11 @@ export async function computeCsoState(dateStr: string): Promise<CsoState> {
   const supabase = await createServerClient('anon');
   const { fromLt, toGt } = buildAdvisoryDateFilter(dateStr);
 
-  const [{ data: dischargingRows }, { data: advisoryRows }] = await Promise.all([
+  const [
+    { data: dischargingRows, error: dischargingError },
+    { data: advisoryRows, error: advisoryError },
+    feed,
+  ] = await Promise.all([
     // "Actively discharging" requires BOTH the EmNet flag AND an unexpired
     // advisory for that outfall. The flag is a snapshot from the last cron
     // (up to ~12h old) while advisories expire in real time — flag-only counts
@@ -291,6 +313,7 @@ export async function computeCsoState(dateStr: string): Promise<CsoState> {
       .eq('kind', 'cso_overflow')
       .lt('effective_from', fromLt)
       .gt('effective_to', toGt),
+    getCsoFeed(),
   ]);
 
   // activelyDischarging
@@ -325,6 +348,9 @@ export async function computeCsoState(dateStr: string): Promise<CsoState> {
       windowEndsAt,
       anyAffectsJamesMainstem,
     },
+    // A failed read or an outfall that missed the latest check means "no
+    // overflows" can't be claimed river-wide.
+    statusUnavailable: Boolean(dischargingError || advisoryError) || csoFeedUnavailable(feed),
   };
 }
 
@@ -471,13 +497,14 @@ async function getObservedTodayData(
   // Fetch per-location activities (location_activities ⨝ activities) +
   // upstream CSO signals in parallel.
   const locationIds = locations.map((l) => l.id);
+  const csoFeed = getCsoFeed(); // one outfall read shared by every location
   const [activitiesByLocation, _csoMapPopulated] = await Promise.all([
     fetchActivitiesByLocation(supabase, locationIds),
     Promise.all(
       locations.map(async (loc) => {
         if (loc.lng == null) return [loc.id, null] as const;
-        const signal = await getUpstreamCsoForLocation(loc.lng);
-        return [loc.id, signal.count > 0 ? signal : null] as const;
+        const signal = await getUpstreamCsoForLocation(loc.lng, thresholds.cso.swim_hold_hours, undefined, csoFeed);
+        return [loc.id, keepCsoSignal(signal)] as const;
       }),
     ),
   ]);
@@ -522,7 +549,7 @@ async function getObservedTodayData(
       gageFt:            upriverGageFt,
       locationSlug:      loc.slug,
       activitySlugs,
-      activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0, // per-location
+      ...csoActivityFlags(upstreamCso), // per-location
       hasCurrentWaterQuality: hasCurrentWaterQuality(wqState),
       bacterialAdvisoryActive: bacterialAdvisoryAt(advisoriesForRules, loc.id),
     });
@@ -631,13 +658,14 @@ async function getForecastTodayData(
   // so the query uses date-overlap (advisory window covers the forecast
   // date) rather than a now()-anchored window.
   const locationIds = locations.map((l) => l.id);
+  const csoFeed = getCsoFeed(); // one outfall read shared by every location
   const [activitiesByLocation, _csoMapPopulated] = await Promise.all([
     fetchActivitiesByLocation(supabase, locationIds),
     Promise.all(
       locations.map(async (loc) => {
         if (loc.lng == null) return [loc.id, null] as const;
-        const signal = await getUpstreamCsoForLocation(loc.lng, thresholds.cso.swim_hold_hours, date);
-        return [loc.id, signal.count > 0 ? signal : null] as const;
+        const signal = await getUpstreamCsoForLocation(loc.lng, thresholds.cso.swim_hold_hours, date, csoFeed);
+        return [loc.id, keepCsoSignal(signal)] as const;
       }),
     ),
   ]);
@@ -681,7 +709,7 @@ async function getForecastTodayData(
       gageFt:            upriverGageFt,
       locationSlug:      loc.slug,
       activitySlugs,
-      activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0, // per-location
+      ...csoActivityFlags(upstreamCso), // per-location
       bacterialAdvisoryActive: bacterialAdvisoryAt(advisoriesForRules, loc.id),
     });
     // Always computed: a null gage yields "river level unavailable" cautions

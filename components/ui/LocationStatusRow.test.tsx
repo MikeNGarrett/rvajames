@@ -83,3 +83,26 @@ describe('LocationStatusRow — off-season', () => {
     expect(html).not.toContain('Water OK');
   });
 });
+
+describe('LocationStatusRow — overflow status unavailable', () => {
+  const unknown = { count: 0, mostRecentAt: null, outfalls: [], statusUnavailable: true };
+
+  it('says "Overflow status unavailable" instead of the reassurance', () => {
+    const html = renderToStaticMarkup(<LocationStatusRow waterQuality={null} upstreamCso={unknown} />);
+    expect(html).toContain('Overflow status unavailable');
+    expect(html).not.toContain('No overflows upstream');
+  });
+
+  it('still shows when the affirmative state is hidden (it is not reassurance)', () => {
+    const html = renderToStaticMarkup(<LocationStatusRow waterQuality={null} upstreamCso={unknown} hideAffirmativeCso />);
+    expect(html).toContain('Overflow status unavailable');
+  });
+
+  it('a known count wins over unavailable', () => {
+    const html = renderToStaticMarkup(
+      <LocationStatusRow waterQuality={null} upstreamCso={{ ...unknown, count: 2 }} />,
+    );
+    expect(html).toContain('2 overflows upstream');
+    expect(html).not.toContain('unavailable');
+  });
+});

@@ -32,7 +32,7 @@ import { getLatestWaterQualityReading, getLatestReadingByStationCode, type Water
 import { getStationConfig } from '@/lib/data/station-mapping';
 import { mergeAiNotes } from '@/lib/ai/verdict-override';
 import { resolveDateMode } from './date-range';
-import { getUpstreamCsoForLocation, type UpstreamCsoSignal } from '@/lib/safety/upstream-cso';
+import { getUpstreamCsoForLocation, csoActivityFlags, type UpstreamCsoSignal } from '@/lib/safety/upstream-cso';
 import thresholds from '@/lib/safety/thresholds.json';
 
 export interface LocationDetail {
@@ -171,7 +171,7 @@ export async function getLocationDetail(
         thresholds.cso.swim_hold_hours,
         mode === 'forecast' ? date : undefined,
       )
-    : Promise.resolve({ count: 0, mostRecentAt: null, outfalls: [] } as UpstreamCsoSignal);
+    : Promise.resolve<UpstreamCsoSignal>({ count: 0, mostRecentAt: null, outfalls: [], statusUnavailable: false });
 
   // Run parallel queries
   const [
@@ -256,7 +256,10 @@ export async function getLocationDetail(
     upstreamWatchPromise,
     upstreamCsoPromise,
   ]);
-  const upstreamCso: UpstreamCsoSignal | null = upstreamCsoRaw.count > 0 ? upstreamCsoRaw : null;
+  // Kept when there's something to say: overflows upstream, or a status we
+  // couldn't confirm. null = confirmed clear.
+  const upstreamCso: UpstreamCsoSignal | null =
+    upstreamCsoRaw.count > 0 || upstreamCsoRaw.statusUnavailable ? upstreamCsoRaw : null;
 
   const testsEnterococcus =
     stationConfig?.primaryStations.some((s) => s.bacteria.includes('enterococcus')) ?? false;
@@ -351,7 +354,7 @@ export async function getLocationDetail(
     gageFt,
     locationSlug:      loc.slug,
     activitySlugs,
-    activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0,
+    ...csoActivityFlags(upstreamCso),
     hasCurrentWaterQuality: hasCurrentWaterQuality(wqState),
     bacterialAdvisoryActive: bacterialAdvisoryAt(scopedAdvisories, loc.id),
   });
@@ -415,7 +418,7 @@ export async function getLocationDetail(
       // UpstreamCsoSignal still carries the full outfalls array for the UI
       // (UpstreamCsoPanel) but the AI input intentionally omits outfall names.
       upstreamCso: upstreamCso
-        ? { count: upstreamCso.count, mostRecentAt: upstreamCso.mostRecentAt }
+        ? { count: upstreamCso.count, mostRecentAt: upstreamCso.mostRecentAt, statusUnavailable: upstreamCso.statusUnavailable }
         : null,
     };
 

@@ -239,6 +239,7 @@ export async function getRichmondConditionsData(
       locationSlug:           '',
       activitySlugs:          ['swim', 'wade'],
       activeCSOAdvisory:      csoActiveRecent,
+      csoStatusUnavailable:   cso.statusUnavailable,
       hasCurrentWaterQuality: metroWq.hasCurrent,
       bacterialAdvisoryActive,
     }),

@@ -12,7 +12,10 @@
  *      count is 0, CsoBadge + count text when count > 0. Per the
  *      tile-redesign discussion 2026-06-03, surfacing the affirmative
  *      state is valuable (reassures parents that there's nothing to
- *      worry about upstream) — not just warnings.
+ *      worry about upstream) — not just warnings. The reassurance is only
+ *      given when it's confirmed: a failed read or an upstream monitor that
+ *      missed the latest check reads "Overflow status unavailable"
+ *      (owner decision 2026-11-30).
  *
  * Returns null when both indicators would be empty (no JRA reading AND
  * no CSO data) — trail-only locations without water-contact context
@@ -37,6 +40,7 @@
 import type { LocationSummary } from '@/lib/queries/today';
 import { WaterQualityIcon } from './WaterQualityIcon';
 import { CsoBadge } from './CsoBadge';
+import { CSO_STATUS_UNAVAILABLE } from '@/lib/safety/rules';
 
 const WQ_TEXT: Record<NonNullable<LocationSummary['waterQuality']>['status'], string> = {
   safe:     'Water OK',
@@ -60,9 +64,11 @@ export function LocationStatusRow({
   upstreamCso,
   hideAffirmativeCso = false,
 }: Props) {
-  const csoCount = upstreamCso?.count ?? 0;
-  const showWq   = waterQuality !== null;
-  const showCso  = csoCount > 0 || !hideAffirmativeCso;
+  const csoCount   = upstreamCso?.count ?? 0;
+  const csoUnknown = csoCount === 0 && (upstreamCso?.statusUnavailable ?? false);
+  const showWq     = waterQuality !== null;
+  // "Unavailable" is not an affirmative state — it shows even in dense layouts.
+  const showCso    = csoCount > 0 || csoUnknown || !hideAffirmativeCso;
 
   if (!showWq && !showCso) return null;
 
@@ -86,6 +92,8 @@ export function LocationStatusRow({
                 {csoCount} overflow{csoCount !== 1 ? 's' : ''} upstream
               </span>
             </>
+          ) : csoUnknown ? (
+            <span>{CSO_STATUS_UNAVAILABLE}</span>
           ) : (
             <span className="text-text-muted">No overflows upstream</span>
           )}

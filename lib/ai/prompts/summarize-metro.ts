@@ -132,6 +132,11 @@ export interface MetroSummaryInput {
   rain48hIn?:              number;
   activeCSOAdvisory?:      boolean;
   /**
+   * "No overflows" can't be claimed river-wide: a CSO read failed or a
+   * mainstem outfall missed the latest check. Caps water contact at caution.
+   */
+  csoStatusUnavailable?:   boolean;
+  /**
    * Active operational closures / restrictions. Included in the user message
    * so the AI avoids recommending closed locations in best_bets_today.
    * Changes naturally invalidate the prompt_hash, forcing regeneration.
@@ -165,6 +170,7 @@ export function metroActivityBaseline(input: MetroSummaryInput): RiverwideActivi
     ageBucket:         input.ageBucket,
     rain48hIn:         input.rain48hIn ?? 0,
     activeCSOAdvisory: input.activeCSOAdvisory ?? false,
+    csoStatusUnavailable: !(input.activeCSOAdvisory ?? false) && (input.csoStatusUnavailable ?? false),
     waterQualityUntested: input.waterQualityUntested ?? false,
     severeWeather:     input.severeWeather?.tier ?? 'none',
     cold:              input.cold?.tier ?? 'none',
@@ -237,7 +243,7 @@ export function buildMetroUserMessage(input: MetroSummaryInput): string {
     '--- Weather ---',
     `Air temperature: ${input.airTempF !== null ? `${input.airTempF}°F` : 'unavailable'}`,
     `Rain last 48h: ${rain48hIn > 0 ? `${rain48hIn.toFixed(2)}"` : 'none reported'}`,
-    `Active CSO overflow advisory: ${input.activeCSOAdvisory ? 'YES' : 'no'}`,
+    `Active CSO overflow advisory: ${input.activeCSOAdvisory ? 'YES' : input.csoStatusUnavailable ? 'UNKNOWN (status unavailable)' : 'no'}`,
     ...(input.waterQualityUntested
       ? ['Bacteria testing: OFF-SEASON (Memorial Day–Labor Day only) — no current results; do not cite any numbers. After rain or an overflow, assume bacteria are elevated.']
       : []),
@@ -276,7 +282,10 @@ export function buildMetroUserMessage(input: MetroSummaryInput): string {
   const cso = input.cso;
   const discharging = cso?.activelyDischarging.count ?? 0;
   const advisory    = cso?.advisoriesOnSelectedDate.count ?? 0;
-  if (discharging === 0 && advisory === 0) {
+  if (discharging === 0 && advisory === 0 && input.csoStatusUnavailable) {
+    lines.push('CSO state: STATUS UNAVAILABLE — not every overflow monitor reported in the latest check.');
+    lines.push('Do NOT say there are no overflows. Say the overflow status is unavailable and to skip swimming or wading for 3 days after rain.');
+  } else if (discharging === 0 && advisory === 0) {
     lines.push('CSO state: no active overflows, no advisory windows in effect.');
   } else if (isForecast) {
     const windowEnd = cso?.advisoriesOnSelectedDate.windowEndsAt;

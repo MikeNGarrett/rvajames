@@ -126,14 +126,17 @@ export interface InterpretLocationInput {
   bacteriaSeason?: { inSeason: boolean; nextSeasonStart: string };
   /**
    * Upstream CSO signal for this location — count-only (sub-goal 96).
-   * null = no active CSO events upstream in the past 72 h (count === 0).
-   * Non-null = one or more outfalls discharged upstream within the window.
+   * null = confirmed: no active CSO events upstream in the past 72 h.
+   * Non-null = one or more outfalls discharged upstream within the window,
+   * and/or statusUnavailable (a read failed or an upstream outfall missed the
+   * latest check — "no overflows" can't be claimed).
    * Outfall names/IDs are intentionally omitted — the AI must use counts and
    * geographic context, never outfall IDs like "CSO 34".
    */
   upstreamCso: {
     count: number;
     mostRecentAt: string | null;
+    statusUnavailable?: boolean;
   } | null;
 }
 
@@ -267,7 +270,10 @@ export function buildUserMessage(input: InterpretLocationInput): string {
   lines.push('--- Upstream CSO (combined sewer overflow) ---');
 
   const cso = input.upstreamCso;
-  if (!cso || cso.count === 0) {
+  if (cso?.count === 0 && cso.statusUnavailable) {
+    lines.push('Upstream CSO: STATUS UNAVAILABLE — the overflow monitors upstream did not all report in the latest check.');
+    lines.push('Do NOT say there are no overflows upstream. Say the overflow status is unavailable and to skip swimming or wading for 3 days after rain.');
+  } else if (!cso || cso.count === 0) {
     lines.push('Upstream CSO: no active events in past 72h.');
   } else if (isForecast) {
     const advisoryWord = cso.count !== 1 ? 'advisories' : 'advisory';

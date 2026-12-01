@@ -93,6 +93,8 @@ export function activityContextFor(
     locationSlug:       string;
     activitySlugs:      string[];
     activeCSOAdvisory:  boolean;
+    /** Overflow status couldn't be confirmed (see csoActivityFlags). */
+    csoStatusUnavailable?: boolean;
     hasCurrentWaterQuality?: boolean;
     bacterialAdvisoryActive?: boolean;
   },
@@ -103,6 +105,7 @@ export function activityContextFor(
     ageBucket:         opts.ageBucket,
     rain48hIn:         metro.rain48hIn,
     activeCSOAdvisory: opts.activeCSOAdvisory,
+    csoStatusUnavailable: !opts.activeCSOAdvisory && (opts.csoStatusUnavailable ?? false),
     bacterialAdvisoryActive: opts.bacterialAdvisoryActive ?? false,
     waterQualityUntested: metro.offSeason && !(opts.hasCurrentWaterQuality ?? false),
     severeWeather:     metro.severe.tier,

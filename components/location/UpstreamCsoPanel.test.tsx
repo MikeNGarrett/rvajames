@@ -19,6 +19,7 @@ function makeSignal(
       hoursAgo: o.hoursAgo,
       csoOccurredAt: new Date(now - o.hoursAgo * 3_600_000).toISOString(),
     })),
+    statusUnavailable: false,
   };
 }
 
