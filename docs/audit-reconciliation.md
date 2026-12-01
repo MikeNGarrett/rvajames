@@ -1431,17 +1431,29 @@ DONE   COLD-SEASON SAFETY MODEL + BACTERIA OFF-SEASON (2026-11-03)
            frost / icy (stay away) / severe (stay home) exposure tiers.
        Related: richmondUtcOffset DST bug — fixed and merged (124f4e9).
 
-NEXT   CONDITIONS_SNAPSHOTS RETENTION (2026-11-05) — HUMAN STEPS PENDING
-       Plan: docs/snapshot-retention-plan.md. Prod DB 417 MB of the free
-       tier's 500 MB, 342 MB of it raw USGS responses stored twice per
-       15-min run and read by nothing; +65 MB/month.
-       Code (no deploy yet): slim usgs payload (~0.4 kB vs 12.6 kB/row),
-       daily retention in the existing 03:00 handler (30 days for all three
-       sources, user-confirmed 2026-11-05; newest row per location always
-       kept), migration 0023 prune_conditions_snapshots().
-       Human, in order: apply migration 0023 → run
-       supabase/manual/2026-11-05_conditions_snapshots_cleanup.sql
-       (VACUUM FULL alone) → deploy at end of round.
+DONE   CONDITIONS_SNAPSHOTS RETENTION (2026-11-05)
+       Plan: docs/snapshot-retention-plan.md. Merged 26819dd. Owner applied
+       migration 0023 + the cleanup SQL and deployed: prod DB 416 → ~30 MB.
+       Verified 2026-12-01: conditions_snapshots 6.4 MB, oldest row
+       2026-11-01 (30-day window), USGS rows in the slim payload format.
+
+NEXT   USGS WATER DATA API MIGRATION + GRACEFUL MISSING DATA (2026-11-30)
+       Plan: docs/usgs-migration-plan.md. USGS retires WaterServices
+       (nwis/iv, nwis/stat) on 2027-02-22, slowed from 2027-02-01.
+       Code (no deploy yet), no migration, no new cron:
+         080c572 live readings → latest-continuous; percentiles →
+           observationNormals; optional USGS_API_KEY.
+         4392a8f a missing / >3 h old Westham reading is "River level
+           unavailable" (caution for in-water activities), never 0 ft or
+           a "normal" 3 ft.
+         245c1fe a failed CSO read or an upstream outfall that missed the
+           last check reads "Overflow status unavailable" (caution for
+           water contact), never "No overflows upstream"; partial EmNet
+           scrapes no longer look fresh and show amber on /status.
+       Human: optional api.waterdata.usgs.gov key as Worker secret
+       USGS_API_KEY → deploy at end of round. After deploy, check that new
+       usgs rows carry format usgs-latest-v2 and the daily percentile run
+       still writes 366 rows.
 
 ```
 

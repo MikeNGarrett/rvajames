@@ -71,6 +71,30 @@ This app calls two legacy endpoints, both of which go away:
    ingest stops stamping unreported outfalls as freshly observed and records a
    partial run; the status page shows partial runs as degraded.
 
+## Status (2026-12-01)
+
+| Sub-goal | Commit | Verification |
+|---|---|---|
+| 1. Live readings → `latest-continuous` | `080c572` | Unit tests on the verified response shape; one-off run against the live API matched the legacy ingest (Westham 6.19 ft, 9,000 cfs; Cartersville 10.2 °C). |
+| 2. Percentiles → `observationNormals` | `080c572` | Parser + pagination tests; live run returned 366 day-of-year rows tracking the legacy table. `dayOfYear` fixed to UTC (366 unique days under `TZ=America/New_York`). |
+| 3. River level unavailable | `4392a8f` | Tests: unavailable band, in-water cautions, swim tile "Wade only", card "Level unavailable", metro prompt and rapids class. |
+| 4. Overflow status unavailable | `245c1fe` | Tests: freshness window, failed reads, upstream-only scoping, card/chips/row copy, AI prompt + cache keys, ingest stamping and partial-run text. |
+
+Gate at `245c1fe`: `tsc --noEmit` clean; vitest 59 files / 1,139 tests
+pass; eslint clean outside `.claude/worktrees/` (stale worktree copies
+that `pnpm lint` also scans).
+
+**Notes for later**
+
+- Freshness is now part of correctness for CSO: if EmNet ever drops a
+  mainstem outfall permanently, every location downstream of it will read
+  "Overflow status unavailable" until the row is retired from
+  `cso_outfalls` (an owner data change). `/status` shows the partial-run
+  text that names it.
+- On deploy, all 24 mainstem outfalls were reporting (prod, 2026-12-01
+  06:00 UTC run), so nothing changes on the live site until a scrape
+  actually misses.
+
 ## Handoff (owner)
 
 - Sign up for a free key at https://api.waterdata.usgs.gov/signup/ and add it
