@@ -11,6 +11,7 @@
 
 import crypto from 'crypto';
 import { getAiClient, MODELS } from './client';
+import { estimateCostUsd, totalInputTokens, usageFromResponse } from './cost';
 import { SYSTEM_PROMPT } from './system-prompt';
 import {
   buildUserMessage,
@@ -193,27 +194,6 @@ function computeMetroHash(input: MetroSummaryInput): string {
     csoActivelyDischargingCount: input.cso?.activelyDischarging.count ?? 0,
     csoAdvisoryCount: input.cso?.advisoriesOnSelectedDate.count ?? 0,
   }));
-}
-
-function estimateCost(
-  model: string,
-  tokensIn: number,
-  tokensOut: number,
-  cacheRead: number,
-): number {
-  if (model.includes('haiku')) {
-    return (
-      (tokensIn - cacheRead) * 0.8 / 1_000_000 +
-      cacheRead * 0.08 / 1_000_000 +
-      tokensOut * 4.0 / 1_000_000
-    );
-  }
-  // Sonnet
-  return (
-    (tokensIn - cacheRead) * 3.0 / 1_000_000 +
-    cacheRead * 0.3 / 1_000_000 +
-    tokensOut * 15.0 / 1_000_000
-  );
 }
 
 function parseJson<T>(text: string): T {
@@ -476,15 +456,14 @@ async function generateLocation(
 
     const rawText = response.content[0]?.type === 'text' ? response.content[0].text : '';
     const interpretation = InterpretationSchema.parse(parseJson(rawText));
-    const usage = response.usage as {
-      input_tokens: number; output_tokens: number;
-      cache_creation_input_tokens?: number; cache_read_input_tokens?: number;
-    };
-    const tokensIn = usage.input_tokens;
-    const tokensOut = usage.output_tokens;
-    const cacheCreated = usage.cache_creation_input_tokens ?? 0;
-    const cacheRead = usage.cache_read_input_tokens ?? 0;
-    const costUsd = estimateCost(model, tokensIn, tokensOut, cacheRead);
+    // SEC-6: tokens_in persists TOTAL input (uncached + cache write + cache
+    // read) so /status reconciles with the Anthropic bill.
+    const usage = usageFromResponse(response.usage);
+    const tokensIn = totalInputTokens(usage);
+    const tokensOut = usage.outputTokens;
+    const cacheCreated = usage.cacheCreationTokens;
+    const cacheRead = usage.cacheReadTokens;
+    const costUsd = estimateCostUsd(model, usage);
 
     // ── 3. Persist with race handling ────────────────────────────────────
     const { error: insertErr } = await supabase.from('ai_interpretations').insert({
@@ -643,15 +622,12 @@ async function generateMetro(
     // Strict validation — all b2 fields (activities, rapids_class, rapids_note) are required.
     // If the AI omits them, this throws and the page renders without a metro summary.
     const summary = MetroSummaryWriteSchema.parse(parseJson(rawText));
-    const usage = response.usage as {
-      input_tokens: number; output_tokens: number;
-      cache_creation_input_tokens?: number; cache_read_input_tokens?: number;
-    };
-    const tokensIn = usage.input_tokens;
-    const tokensOut = usage.output_tokens;
-    const cacheCreated = usage.cache_creation_input_tokens ?? 0;
-    const cacheRead = usage.cache_read_input_tokens ?? 0;
-    const costUsd = estimateCost(model, tokensIn, tokensOut, cacheRead);
+    const usage = usageFromResponse(response.usage);
+    const tokensIn = totalInputTokens(usage);
+    const tokensOut = usage.outputTokens;
+    const cacheCreated = usage.cacheCreationTokens;
+    const cacheRead = usage.cacheReadTokens;
+    const costUsd = estimateCostUsd(model, usage);
 
     // ── 3. Persist with race handling ────────────────────────────────────
     const { error: insertErr } = await supabase.from('metro_summaries').insert({
