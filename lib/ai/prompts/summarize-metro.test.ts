@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   buildMetroUserMessage,
   MetroSummarySchema,
@@ -345,6 +345,57 @@ describe('MetroSummaryWriteSchema — location_slug constraint (SEC-4)', () => {
       disclaimer_kind: 'standard',
     };
     expect(MetroSummarySchema.safeParse(evil).success).toBe(false);
+  });
+});
+
+// ─── MetroSummaryWriteSchema — richmond_microcopy degrades, never fails ──────
+// A present-but-overlong microcopy used to reject the whole summary (a paid
+// call wasted + SEC-7 backoff). Seen live 2026-12-01 in next dev.
+
+describe('MetroSummaryWriteSchema — richmond_microcopy out of range is dropped', () => {
+  const base = {
+    headline: 'Calm river day.',
+    body_md: 'The river is calm today.',
+    top_concerns: [],
+    best_bets_today: [{ location_slug: 'belle-isle', reason: 'Flat trails' }],
+    disclaimer_kind: 'standard',
+    activities: [
+      { slug: 'swimming', status: 'safe', note: 'ok' },
+      { slug: 'rock-hopping', status: 'safe', note: 'ok' },
+      { slug: 'kayaking-whitewater', status: 'caution', note: 'fast' },
+      { slug: 'hiking', status: 'safe', note: 'ok' },
+    ],
+    rapids_class: 'I-II',
+    rapids_note: 'Mild rapids today.',
+  };
+
+  it('keeps an in-range microcopy', () => {
+    const text = 'A calm, cool morning on the river — good for a walk on the trails.';
+    const parsed = MetroSummaryWriteSchema.parse({ ...base, richmond_microcopy: text });
+    expect(parsed.richmond_microcopy).toBe(text);
+  });
+
+  it('accepts a summary with no microcopy', () => {
+    expect(MetroSummaryWriteSchema.parse(base).richmond_microcopy).toBeUndefined();
+  });
+
+  it.each([
+    ['overlong', 'x'.repeat(181)],
+    ['too short', 'Calm.'],
+    ['wrong type', 42],
+  ])('drops a %s microcopy and keeps the rest of the summary', (_label, value) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const parsed = MetroSummaryWriteSchema.parse({ ...base, richmond_microcopy: value });
+    expect(parsed.richmond_microcopy).toBeUndefined();
+    expect(parsed.headline).toBe('Calm river day.');
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+
+  it('still rejects a summary whose REQUIRED fields are invalid', () => {
+    expect(
+      MetroSummaryWriteSchema.safeParse({ ...base, rapids_note: 'x'.repeat(151) }).success,
+    ).toBe(false);
   });
 });
 

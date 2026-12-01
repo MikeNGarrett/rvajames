@@ -70,7 +70,16 @@ export const MetroSummaryWriteSchema = BaseMetroSummarySchema.extend({
   // 1–2 sentences for the Richmond Conditions section microcopy.
   // 20-180 chars constrains it to one or two short, conversational
   // sentences. Optional on writes per the note above.
-  richmond_microcopy: z.string().min(20).max(180).optional(),
+  //
+  // Out-of-range values are DROPPED, not fatal (2026-12-01). Before, a
+  // present-but-overlong microcopy failed the whole summary: a paid call
+  // thrown away, no homepage summary, and a 15-min key backoff (SEC-7).
+  // The UI already degrades cleanly when this field is absent.
+  richmond_microcopy: z.string().min(20).max(180).optional().catch((ctx) => {
+    const len = typeof ctx.value === 'string' ? ctx.value.length : typeof ctx.value;
+    console.warn(`[summarize-metro] dropping out-of-range richmond_microcopy (${len} chars)`);
+    return undefined;
+  }),
 });
 
 // ─── Read schema (lenient) — used when reading cached rows ───────────────────
