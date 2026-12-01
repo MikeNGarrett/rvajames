@@ -10,6 +10,7 @@
  *   - valid Access JWT + allowlisted email → passes
  *   - valid Access JWT + non-allowlisted email → 403
  *   - local-dev path (no CF_ACCESS_* vars) → header fallback still works
+ *   - SEC-10: production with CF_ACCESS_* missing → denied, never the header
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
@@ -190,6 +191,46 @@ describe('getAdminEmail — JWT enforcement (CF_ACCESS_* set, production)', () =
       makeHeaders({ cookie: `theme=dark; CF_Authorization=${await signToken()}` }) as never,
     );
     expect(await getAdminEmail()).toBe(ADMIN);
+  });
+});
+
+// ─── SEC-10 — production with missing Access config fails CLOSED ──────────────
+
+describe('getAdminEmail — SEC-10 fail-closed (production, CF_ACCESS_* missing)', () => {
+  beforeEach(() => {
+    vi.stubEnv('NODE_ENV', 'production');
+  });
+
+  it.each([
+    ['team domain missing', null, AUD],
+    ['AUD missing', TEAM, null],
+    ['both missing', null, null],
+  ])('AC: %s → an allowlisted spoofed header is DENIED', async (_label, team, aud) => {
+    vi.mocked(getCfAccessTeamDomain).mockResolvedValue(team);
+    vi.mocked(getCfAccessAud).mockResolvedValue(aud);
+    vi.mocked(headers).mockResolvedValue(
+      makeHeaders({ 'cf-access-authenticated-user-email': ADMIN }) as never,
+    );
+    expect(await getAdminEmail()).toBeNull();
+    await expect(requireAdminEmail()).rejects.toSatisfy(
+      (r) => r instanceof Response && r.status === 403,
+    );
+    await expect(requireAdminPage()).rejects.toThrow('NEXT_HTTP_ERROR_FALLBACK;403');
+  });
+
+  it('denies even a validly signed JWT when config is missing (nothing to verify aud/iss against)', async () => {
+    vi.mocked(getCfAccessAud).mockResolvedValue(null);
+    vi.mocked(headers).mockResolvedValue(
+      makeHeaders({ 'cf-access-jwt-assertion': await signToken() }) as never,
+    );
+    expect(await getAdminEmail()).toBeNull();
+  });
+
+  it('logs the misconfiguration', async () => {
+    vi.mocked(getCfAccessTeamDomain).mockResolvedValue(null);
+    vi.mocked(headers).mockResolvedValue(makeHeaders({}) as never);
+    await getAdminEmail();
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('SEC-10 fail-closed'));
   });
 });
 

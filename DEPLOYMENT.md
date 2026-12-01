@@ -39,8 +39,11 @@ authoritative source for the running configuration.
    `aud` (= the Access app's AUD tag), `iss`, `exp`, and `nbf`. The admin email comes
    from the **verified token**, never the plaintext header — a spoofed header without a
    valid JWT gets 403 even if a request somehow reaches the Worker without passing
-   through Access. Verification activates only when both `CF_ACCESS_*` vars are set and
-   `NODE_ENV === 'production'`; otherwise the pre-SEC-1 header fallback applies (local dev).
+   through Access. Every production build (`NODE_ENV === 'production'`: the deployed
+   Worker and `pnpm preview`) requires a verified JWT. **If either `CF_ACCESS_*` secret is
+   missing, all admin access is denied** and the Worker logs
+   `SEC-10 fail-closed` (SEC-10, 2026-12-01); it never falls back to the header. Only
+   `next dev` honors the plaintext header, for local testing.
 
 3. **Allowlist check** (defence-in-depth, in code) — the email (from the verified token,
    or the header in local dev) must be in the `ALLOWED_ADMIN_EMAILS` env var.
@@ -69,11 +72,18 @@ In `.env.development.local` (Wrangler reads it via the `.dev.vars` symlink), set
 ALLOWED_ADMIN_EMAILS=your.email@example.com
 ```
 
-Then pass the header manually (e.g. with curl or a browser extension):
+Then run `pnpm dev` and pass the header manually (e.g. with curl or a browser extension):
 
 ```
 cf-access-authenticated-user-email: your.email@example.com
 ```
+
+This works under `next dev` only. `pnpm preview` is a production build, so it requires a
+real Access JWT and denies `/admin` locally (SEC-10). That is expected, not a bug.
+
+**When rotating `CF_ACCESS_TEAM_DOMAIN` / `CF_ACCESS_AUD`:** a missing or mistyped value
+locks admin out (fail closed) rather than opening it. If `/admin` returns 403 right after
+a rotation, check `wrangler tail` for `SEC-10 fail-closed`.
 
 See `SECURITY.md` for the full admin auth posture.
 
