@@ -173,6 +173,9 @@ export function enforceDeterministicVerdicts(
       baseline.map((b) => ({ slug: b.slug, status: b.status, note: b.baseReason })),
       summary.activities,
     ),
-    rapids_class: rapidsClass(input.metroState.upriver.gageFt ?? 3.0).class,
+    // No gage, no class: a substituted 3 ft used to serve "Class I–II".
+    rapids_class: input.metroState.upriver.gageFt !== null
+      ? rapidsClass(input.metroState.upriver.gageFt).class
+      : undefined,
   };
 }

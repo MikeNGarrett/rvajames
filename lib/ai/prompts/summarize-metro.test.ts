@@ -432,3 +432,18 @@ describe('buildMetroUserMessage — Phase 2 day forecast', () => {
     expect(msg).toMatch(/Day forecast: .*chilly; suggest warm layers/);
   });
 });
+
+describe('buildMetroUserMessage — river level unavailable', () => {
+  const noGage = {
+    ...baseMetroInput,
+    metroState: { ...metroState, upriver: { ...metroState.upriver, gageFt: null } } as MetroSummaryInput['metroState'],
+  };
+
+  it('never substitutes a "normal" 3 ft gage; tells the AI the level is unavailable', () => {
+    const msg = buildMetroUserMessage(noGage);
+    expect(msg).not.toMatch(/Gage 3 ft/);
+    expect(msg).toContain('rapids_class: UNKNOWN');
+    expect(msg).toContain('RIVER LEVEL UNAVAILABLE');
+    expect(msg).toMatch(/slug: "swimming", status: "caution", baseReason: "River level unavailable/);
+  });
+});

@@ -1,5 +1,6 @@
 import { createServerClient } from '@/lib/supabase/server';
 import { resolveWater } from '@/lib/safety/cold-season';
+import { currentGaugeValues } from '@/lib/safety/data-freshness';
 import { formatRichmondDate } from '@/lib/utils/date-tz';
 import { getWesthamDischargeNormalRange, type NormalRange } from '@/lib/queries/normal-range';
 import { getForecast, type NoaaAhpsPayload } from '@/lib/queries/forecast';
@@ -102,14 +103,17 @@ export async function getMetroRiverState(
   function makeReading(stationId: string): GaugeReading {
     const meta = gaugeMap[stationId];
     const snap = meta ? latestByStation[meta.id] : undefined;
+    // The newest stored row keeps its values forever if ingestion stops; past
+    // the freshness window they're unavailable (null), not the old reading.
+    const current = currentGaugeValues(snap);
     return {
       locationId: meta?.id ?? '',
       slug: meta?.slug ?? `usgs-${stationId}`,
       name: meta?.name ?? `USGS ${stationId}`,
       stationId,
-      gageFt: snap?.gage_ft ?? null,
-      dischargeCfs: snap?.discharge_cfs ?? null,
-      waterTempF: snap?.water_temp_f ?? null,
+      gageFt: current.gageFt,
+      dischargeCfs: current.dischargeCfs,
+      waterTempF: current.waterTempF,
       fetchedAt: snap?.fetched_at ?? null,
       isTidalElevation: stationId === DOWNRIVER_STATION,
     };
@@ -154,7 +158,8 @@ export async function getMetroRiverState(
     : 'I-II' as const;
 
   const summary = riverConditionSummary({
-    currentGageFt:          upriver.gageFt ?? 0,
+    // null → the 'unavailable' band. Never 0 (that read as "Low & Slow").
+    currentGageFt:          upriver.gageFt,
     dischargeNormal:        normalRange
       ? { p25: normalRange.p25, p50: normalRange.p50, p75: normalRange.p75, unit: 'cfs' }
       : null,

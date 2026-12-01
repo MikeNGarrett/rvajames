@@ -21,6 +21,7 @@ import {
   bacterialAdvisoryAt,
 } from './verdict-context';
 import { getStoredWeather } from './weather-days';
+import { currentGaugeValues } from '@/lib/safety/data-freshness';
 import {
   hasCurrentWaterQuality,
   samplingSeason,
@@ -296,6 +297,10 @@ export async function getLocationDetail(
     : null;
 
   const snap = snapshots?.[0] ?? null;
+  // Values the verdicts may use: past the freshness window they're
+  // unavailable (null). The Current Conditions block below still shows the
+  // stored reading with its age.
+  const current = currentGaugeValues(snap);
   const latestSnapshot = snap
     ? {
         gageFt: snap.gage_ft,
@@ -318,12 +323,12 @@ export async function getLocationDetail(
   // reading in both modes (AHPS has none; it moves slowly over a few days).
   const metroCtx = buildMetroVerdictContext({
     date,
-    waterTempF: snap?.water_temp_f ?? null,
+    waterTempF: current.waterTempF,
     advisories: scopedAdvisories,
     ...storedWeather,
   });
   const opStatus = statusMap.get(loc.id) ?? null;
-  const gageFt = snap?.gage_ft ?? null;
+  const gageFt = current.gageFt;
 
   // Deterministic status (always available, no AI)
   const deterministicStatus = combinedLocationStatus({
@@ -354,9 +359,8 @@ export async function getLocationDetail(
     locationActivities: joinedActivities,
     ageBucket,
     context: activityContext,
-    riverwideVerdicts: gageFt !== null
-      ? riverWideActivityStatuses({ ...activityContext, upriverGageFt: gageFt })
-      : [],
+    // Always computed: a null gage yields "river level unavailable" cautions.
+    riverwideVerdicts: riverWideActivityStatuses({ ...activityContext, upriverGageFt: gageFt }),
   });
 
   // AI interpretation — the expensive call. Skipped server-side when the
@@ -381,11 +385,11 @@ export async function getLocationDetail(
       mode,
       forecastConfidence,
       daysOut,
-      gageFt: snap?.gage_ft ?? null,
-      dischargeCfs: snap?.discharge_cfs ?? null,
+      gageFt: current.gageFt,
+      dischargeCfs: current.dischargeCfs,
       // Water temperature not available in AHPS forecast — omit so the AI doesn't
       // report a stale or live reading as if it were forecast data.
-      waterTempF: mode === 'forecast' ? null : (snap?.water_temp_f ?? null),
+      waterTempF: mode === 'forecast' ? null : current.waterTempF,
       airTempF: snap?.air_temp_f ?? nwsSnap?.air_temp_f ?? null,
       precip24hIn: null, // NWS stores probability not measured inches; TODO: wire actual precip
       dataAgeMinutes: mode === 'forecast' ? null : (latestSnapshot?.ageMinutes ?? null),

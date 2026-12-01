@@ -158,7 +158,9 @@ export interface MetroSummaryInput {
 export function metroActivityBaseline(input: MetroSummaryInput): RiverwideActivityStatus[] {
   const upriver = input.metroState.upriver;
   return riverWideActivityStatuses({
-    upriverGageFt:     upriver.gageFt ?? 3.0,   // fallback to normal if unknown
+    // null = unavailable → "river level unavailable" cautions. Never a
+    // substituted "normal" 3 ft, which told the AI the river was fine.
+    upriverGageFt:     upriver.gageFt,
     water:             resolveWater(upriver.waterTempF ?? null, input.date),
     ageBucket:         input.ageBucket,
     rain48hIn:         input.rain48hIn ?? 0,
@@ -172,10 +174,10 @@ export function metroActivityBaseline(input: MetroSummaryInput): RiverwideActivi
 export function buildMetroUserMessage(input: MetroSummaryInput): string {
   const { upriver, downriver } = input.metroState;
 
-  const upriverGageFt   = upriver.gageFt ?? 3.0;   // fallback to normal if unknown
+  const levelKnown      = upriver.gageFt !== null;
   const rain48hIn       = input.rain48hIn ?? 0;
 
-  const classResult    = rapidsClass(upriverGageFt);
+  const classResult    = levelKnown ? rapidsClass(upriver.gageFt as number) : null;
   const activityBaseline = metroActivityBaseline(input);
 
   const isForecast = input.mode === 'forecast';
@@ -256,7 +258,9 @@ export function buildMetroUserMessage(input: MetroSummaryInput): string {
       : ['None active']),
     '',
     '--- Deterministic baselines (copy slug + status verbatim; write note in your own words) ---',
-    `rapids_class: ${classResult.class}  (rules engine: ${classResult.label})`,
+    classResult
+      ? `rapids_class: ${classResult.class}  (rules engine: ${classResult.label})`
+      : 'rapids_class: UNKNOWN — the Westham gauge is not reporting. The schema needs a value: output "I-II"; it is never shown. Do not describe rapids, flow or the river level.',
     'riverwide_activity_baseline:',
     ...activityBaseline.map(
       (a) => `  { slug: "${a.slug}", status: "${a.status}", baseReason: "${a.baseReason}" }`,
@@ -298,7 +302,9 @@ export function buildMetroUserMessage(input: MetroSummaryInput): string {
     'Produce a metro-level river summary for Richmond families planning a James River visit today.',
     `Respond with a single JSON object matching SCHEMA B (prompt version ${PROMPT_VERSION}) in the system prompt.`,
     'The activities[] array must have EXACTLY 4 entries (same order as the baseline above).',
-    `Copy rapids_class: "${classResult.class}" verbatim. Do not derive your own class.`,
+    classResult
+      ? `Copy rapids_class: "${classResult.class}" verbatim. Do not derive your own class.`
+      : 'RIVER LEVEL UNAVAILABLE: say plainly that the river level is unavailable right now and to check the current before anyone gets in. Never call the river low, normal, calm or gentle.',
     'Include richmond_microcopy: 1–2 sentences (20–180 chars total) of plain-language',
     'context for the Richmond Conditions section — see SCHEMA B RULES — Richmond Microcopy',
     'in the system prompt for tone and content guidance.',

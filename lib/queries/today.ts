@@ -526,9 +526,9 @@ async function getObservedTodayData(
       hasCurrentWaterQuality: hasCurrentWaterQuality(wqState),
       bacterialAdvisoryActive: bacterialAdvisoryAt(advisoriesForRules, loc.id),
     });
-    const riverwideVerdicts = upriverGageFt !== null
-      ? riverWideActivityStatuses({ ...context, upriverGageFt })
-      : [];
+    // Always computed: a null gage yields "river level unavailable" cautions
+    // rather than no verdict (which fell through to "safe").
+    const riverwideVerdicts = riverWideActivityStatuses({ ...context, upriverGageFt });
 
     const activities = computeLocationActivities({
       locationActivities,
@@ -684,9 +684,9 @@ async function getForecastTodayData(
       activeCSOAdvisory: (upstreamCso?.count ?? 0) > 0, // per-location
       bacterialAdvisoryActive: bacterialAdvisoryAt(advisoriesForRules, loc.id),
     });
-    const riverwideVerdicts = upriverGageFt !== null
-      ? riverWideActivityStatuses({ ...context, upriverGageFt })
-      : [];
+    // Always computed: a null gage yields "river level unavailable" cautions
+    // rather than no verdict (which fell through to "safe").
+    const riverwideVerdicts = riverWideActivityStatuses({ ...context, upriverGageFt });
 
     const activities = computeLocationActivities({
       locationActivities,

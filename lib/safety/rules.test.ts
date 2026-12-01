@@ -10,6 +10,7 @@ import {
   nonRiverwideActivityVerdict,
   type ColdTier,
   type OperationalStatusOverride,
+  RIVER_LEVEL_UNAVAILABLE,
   type NonRiverwideInput,
   HEADLINES,
   happinessAdvisorySeverity,
@@ -1738,5 +1739,59 @@ describe('cold wording by kind (cards + chips)', () => {
   it('chilly adds a dress-warm note to trail chips without changing the status', () => {
     const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: 3, cold: 'chilly' });
     expect(rwFind(r, 'hiking')).toMatchObject({ status: 'safe', baseReason: 'Chilly — warm layers, no cotton' });
+  });
+});
+
+// ─── River level unavailable (2026-11-30): never 0 ft, never "normal" ───────
+
+describe('missing Westham gage → "river level unavailable", never low/normal', () => {
+  it('riverConditionSummary: unavailable band, caution, no "low and slow" or wading copy', () => {
+    for (const ageBucket of ['6-9', 'none'] as const) {
+      const r = riverConditionSummary({ ...baseRiverInput, currentGageFt: null, ageBucket });
+      expect(r).toMatchObject({ band: 'unavailable', headline: 'River level unavailable', status: 'caution', deltaLabel: null });
+      expect(r.translation).not.toMatch(/low|slow|wading|calm/i);
+      expect(r.translation).toMatch(/isn't reporting/);
+    }
+  });
+
+  it('river-wide chips: in-water activities caution with the unavailable reason; hiking stays safe', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: null });
+    for (const slug of ['swimming', 'rock-hopping', 'kayaking-whitewater']) {
+      expect(rwFind(r, slug), slug).toMatchObject({ status: 'caution', baseReason: RIVER_LEVEL_UNAVAILABLE });
+    }
+    expect(rwFind(r, 'hiking')?.status).toBe('safe');
+  });
+
+  it('the unknown level explains a caution ahead of a cold-water caution', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: null, water: water(65, '2026-10-10'), ageBucket: 'none' });
+    expect(rwFind(r, 'swimming')).toMatchObject({ status: 'caution', baseReason: RIVER_LEVEL_UNAVAILABLE });
+  });
+
+  it('a real deny still wins (cold water too cold for kids)', () => {
+    const r = riverWideActivityStatuses({ ...baseInput, upriverGageFt: null, water: water(42, '2027-01-10'), ageBucket: '6-9' });
+    expect(rwFind(r, 'swimming')?.status).toBe('deny');
+  });
+
+  it('other in-water activities: wading, tubing, flatwater kayak caution; bridges and beach unchanged', () => {
+    const ctx: NonRiverwideInput = { ...baseInput, gageFt: null };
+    for (const slug of ['wade', 'tubing', 'snorkeling', 'kayak-flatwater']) {
+      expect(nonRiverwideActivityVerdict(slug, ctx), slug).toEqual({ status: 'caution', baseReason: RIVER_LEVEL_UNAVAILABLE });
+    }
+    expect(nonRiverwideActivityVerdict('bridge-crossing', ctx).status).toBe('safe');
+  });
+
+  it('swim tile: a summer day with no gage is "Wade only" with the reason, not "Recommended"', () => {
+    const r = swimToday({ ...baseInput, gageFt: null, water: water(78) });
+    expect(r.status).toBe('wade');
+    expect(r.primaryReason).toBe(RIVER_LEVEL_UNAVAILABLE);
+  });
+
+  it('location card: caution, labelled "Level unavailable"', () => {
+    const r = combinedLocationStatus({
+      metro: { gageFt: null }, advisories: [], locationId: 'x', locationSlug: 'pony-pasture',
+      activitySlugs: ['swim', 'wade'], water: water(78),
+    });
+    expect(r).toMatchObject({ status: 'caution', label: 'Level unavailable' });
+    expect(r.reason).toMatch(/River level unavailable/);
   });
 });

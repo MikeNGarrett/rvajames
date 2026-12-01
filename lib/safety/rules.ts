@@ -186,8 +186,15 @@ export interface ActivityContext {
 }
 
 export interface RiverwideInput extends ActivityContext {
-  upriverGageFt: number;
+  /** Westham gage height; null = unavailable (never substitute a default). */
+  upriverGageFt: number | null;
 }
+
+/** Shown wherever an in-water verdict can't use the river level. */
+export const RIVER_LEVEL_UNAVAILABLE = 'River level unavailable — check the current before getting in';
+
+/** Caution for an in-water activity when the gage is unknown. */
+const riverUnknown = (): AC => ({ status: 'caution', source: 'river-unknown', reason: RIVER_LEVEL_UNAVAILABLE });
 
 type AC = Contribution<ActivityVerdictStatus>;
 
@@ -299,7 +306,8 @@ function contextContributions(slug: string, ctx: ActivityContext): AC[] {
 }
 
 /** Swimming's gage rule — shared by the river-wide chip and the swim tile. */
-function swimGageContributions(g: number): AC[] {
+function swimGageContributions(g: number | null): AC[] {
+  if (g === null) return [riverUnknown()];
   const sw = thresholds.riverWideActivities.swimming;
   const out: AC[] = [{ status: 'safe', source: 'gage', reason: `Gage ${g} ft — normal range` }];
   if (g > sw.denyMinGageFt) {
@@ -324,33 +332,42 @@ export function riverWideActivityStatuses(input: RiverwideInput): RiverwideActiv
   const g = input.upriverGageFt;
   const rw = thresholds.riverWideActivities;
 
-  const gage: Record<RiverwideActivitySlug, AC[]> = {
-    swimming: swimGageContributions(g),
-    'rock-hopping': [
-      { status: 'safe', source: 'gage', reason: `Gage ${g} ft — rocks well exposed` },
-      ...(g >= rw['rock-hopping'].denyMinGageFt
-        ? [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — rocks submerged above ${rw['rock-hopping'].denyMinGageFt} ft` } as AC]
-        : g > rw['rock-hopping'].safeMaxGageFt
-          ? [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — reduced rock exposure, slippery surfaces` } as AC]
-          : []),
-    ],
-    'kayaking-whitewater': [
-      { status: 'safe', source: 'gage', reason: `Gage ${g} ft — Class ${rapidsClass(g).class} conditions` },
-      ...(g > rw['kayaking-whitewater'].denyMinGageFt
-        ? [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — Class IV–V, expert or avoid` } as AC]
-        : g < rw['kayaking-whitewater'].safeMinGageFt
-          ? [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — low flow, rocky hazards for paddlers` } as AC]
-          : g > rw['kayaking-whitewater'].safeMaxGageFt
-            ? [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — Class III–IV, experienced paddlers only` } as AC]
+  // Unknown river level: in-water activities are caution (owner decision
+  // 2026-11-30); hiking keeps its baseline. Never a substituted gage.
+  const gage: Record<RiverwideActivitySlug, AC[]> = g === null
+    ? {
+        swimming: swimGageContributions(null),
+        'rock-hopping': [riverUnknown()],
+        'kayaking-whitewater': [riverUnknown()],
+        hiking: [{ status: 'safe', source: 'gage', reason: 'River level unavailable — watch for high water on riverside trails' }],
+      }
+    : {
+      swimming: swimGageContributions(g),
+      'rock-hopping': [
+        { status: 'safe', source: 'gage', reason: `Gage ${g} ft — rocks well exposed` },
+        ...(g >= rw['rock-hopping'].denyMinGageFt
+          ? [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — rocks submerged above ${rw['rock-hopping'].denyMinGageFt} ft` } as AC]
+          : g > rw['rock-hopping'].safeMaxGageFt
+            ? [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — reduced rock exposure, slippery surfaces` } as AC]
             : []),
-    ],
-    hiking: [
-      { status: 'safe', source: 'gage', reason: 'All riverside trails open' },
-      ...(g > rw.hiking.denyMinGageFt
-        ? [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — flood stage, riverside trails closed` } as AC]
-        : []),
-    ],
-  };
+      ],
+      'kayaking-whitewater': [
+        { status: 'safe', source: 'gage', reason: `Gage ${g} ft — Class ${rapidsClass(g).class} conditions` },
+        ...(g > rw['kayaking-whitewater'].denyMinGageFt
+          ? [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — Class IV–V, expert or avoid` } as AC]
+          : g < rw['kayaking-whitewater'].safeMinGageFt
+            ? [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — low flow, rocky hazards for paddlers` } as AC]
+            : g > rw['kayaking-whitewater'].safeMaxGageFt
+              ? [{ status: 'caution', source: 'gage', reason: `Gage ${g} ft — Class III–IV, experienced paddlers only` } as AC]
+              : []),
+      ],
+      hiking: [
+        { status: 'safe', source: 'gage', reason: 'All riverside trails open' },
+        ...(g > rw.hiking.denyMinGageFt
+          ? [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — flood stage, riverside trails closed` } as AC]
+          : []),
+      ],
+    };
 
   const slugs: RiverwideActivitySlug[] = ['swimming', 'rock-hopping', 'kayaking-whitewater', 'hiking'];
   return slugs.map((slug) => {
@@ -413,7 +430,7 @@ function nonRiverwideGageContributions(slug: string, g: number | null): AC[] {
       // Calm-water paddling (Huguenot Flatwater, Chapel Island). Narrower
       // band than whitewater: caution above 4 ft, deny above 5.5 ft (debris,
       // current speed near the put-in).
-      if (g === null) return [{ status: 'safe', source: 'gage', reason: '' }];
+      if (g === null) return [riverUnknown()];
       const kf = thresholds.activities.kayak_flatwater;
       if (g > kf.gage_deny_above_ft) {
         return [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — too high for calm-water paddling` }];
@@ -427,7 +444,7 @@ function nonRiverwideGageContributions(slug: string, g: number | null): AC[] {
     case 'tubing':
     case 'snorkeling': {
       // In-water activities share the swimming gage thresholds.
-      if (g === null) return [{ status: 'safe', source: 'gage', reason: CHECK_SITE }];
+      if (g === null) return [riverUnknown()];
       const sw = thresholds.riverWideActivities.swimming;
       if (g > sw.denyMinGageFt) {
         return [{ status: 'deny', source: 'flood', reason: `Gage ${g} ft — current too strong for water play` }];
@@ -564,7 +581,7 @@ export function combinedLocationStatus(input: LocationStatusInput): CombinedStat
 
   // 2. Gage height (baseline + primary signal)
   if (g === null) {
-    c.push({ status: 'caution', source: 'gage', reason: 'No gage data — check conditions before visiting', label: 'Use caution' });
+    c.push({ status: 'caution', source: 'river-unknown', reason: 'River level unavailable — check conditions before visiting', label: 'Level unavailable' });
   } else if (g > thresholds.gage.high_max_ft) {
     c.push({ status: 'danger', source: 'flood', reason: `Gage ${g} ft — above ${thresholds.gage.high_max_ft} ft high threshold`, label: 'High water' });
   } else if (g > thresholds.gage.elevated_max_ft) {
@@ -664,7 +681,7 @@ export function combinedLocationStatus(input: LocationStatusInput): CombinedStat
 
 // ─── River condition summary (sub-goal 37) ───────────────────────────────────
 
-export type RiverBand = 'low' | 'normal' | 'elevated' | 'high' | 'flood';
+export type RiverBand = 'low' | 'normal' | 'elevated' | 'high' | 'flood' | 'unavailable';
 
 export interface RiverConditionSummary {
   band:        RiverBand;
@@ -687,7 +704,8 @@ interface DischargeNormal {
 
 /** Full input for riverConditionSummary. */
 export interface RiverConditionInput {
-  currentGageFt:           number;
+  /** Westham gage height; null = unavailable → the 'unavailable' band, never "low". */
+  currentGageFt:           number | null;
   /** Discharge percentile data for the current day-of-year. May be null. */
   dischargeNormal:         DischargeNormal | null;
   /** Current discharge (CFS) for comparing to percentiles. */
@@ -721,6 +739,10 @@ function getBand(gageFt: number): { band: RiverBand; config: BandConfig } {
 }
 
 const TRANSLATIONS: Record<RiverBand, { adult: string; child: string }> = {
+  unavailable: {
+    adult: "The Westham gauge isn't reporting — check the current yourself before getting in.",
+    child: "The river gauge isn't reporting — check the current yourself before anyone gets in.",
+  },
   low: {
     adult: 'River is low and slow — rocks exposed at Belle Isle, calm rapids.',
     child: 'River is low and gentle — great for wading, lots of rocks to explore.',
@@ -770,6 +792,18 @@ function isChildBucket(ageBucket: string | null | undefined): boolean {
  * plain-language translation sentence. Pure function — no I/O.
  */
 export function riverConditionSummary(input: RiverConditionInput): RiverConditionSummary {
+  // No reading: say so. A missing gage used to arrive here as 0 ft and read
+  // "Low & Slow — great for wading" next to a "No reading" label.
+  if (input.currentGageFt === null) {
+    const tpl = TRANSLATIONS.unavailable;
+    return {
+      band:        'unavailable',
+      headline:    'River level unavailable',
+      deltaLabel:  null,
+      status:      'caution',
+      translation: isChildBucket(input.ageBucket) ? tpl.child : tpl.adult,
+    };
+  }
   const { band, config } = getBand(input.currentGageFt);
 
   // Status from band config
@@ -874,9 +908,7 @@ export interface SwimTodayResult {
 export function swimToday(input: SwimTodayInput): SwimTodayResult {
   const g = input.gageFt;
   const swimC: AC[] = [
-    ...(g !== null
-      ? swimGageContributions(g)
-      : [{ status: 'safe', source: 'gage', reason: 'River gauge unavailable — check conditions on site' } as AC]),
+    ...swimGageContributions(g),
     ...contextContributions('swimming', input),
   ];
   const wadeC: AC[] = [

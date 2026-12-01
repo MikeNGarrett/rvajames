@@ -57,3 +57,16 @@ describe('enforceDeterministicVerdicts (metro serve-time override)', () => {
     expect(out.rapids_class).toBe('I-II');
   });
 });
+
+describe('enforceDeterministicVerdicts — no gage', () => {
+  it('drops the rapids class instead of inventing one, and swimming is caution', () => {
+    const noGage = {
+      ...input,
+      date: '2026-07-15',
+      metroState: { ...input.metroState, upriver: { ...input.metroState.upriver, gageFt: null, waterTempF: 78 } },
+    } as unknown as MetroSummaryInput;
+    const out = enforceDeterministicVerdicts(aiSummary, noGage);
+    expect(out.rapids_class).toBeUndefined();
+    expect(out.activities?.find((a) => a.slug === 'swimming')).toMatchObject({ status: 'caution' });
+  });
+});
