@@ -12,9 +12,12 @@ interface Props {
 export default async function Image({ params }: Props) {
   const { slug } = await params;
   // Fetch from DB so new locations (migration 0017+) get proper OG titles.
-  // Falls back to the raw slug when unpublished or missing — same pattern
-  // as the page itself.
-  const name = (await getLocationNameBySlug(slug)) ?? slug;
+  // SEC-8: an unknown, unpublished, or non-slug value gets a plain 404 —
+  // never a render. Falling back to the raw slug let anyone put arbitrary
+  // text on an official RVA James card served from rvajames.org, and every
+  // unique junk slug cost a fresh, uncacheable image render.
+  const name = await getLocationNameBySlug(slug);
+  if (!name) return new Response('Not found', { status: 404 });
 
   return new ImageResponse(
     (

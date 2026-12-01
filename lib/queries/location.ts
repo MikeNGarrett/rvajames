@@ -2,6 +2,7 @@ import { createServerClient } from '@/lib/supabase/server';
 import type { AgeBucket } from '@/lib/url-state';
 import { getOrGenerate } from '@/lib/ai/get-or-generate';
 import type { InterpretLocationInput, WaterQualityInput } from '@/lib/ai/prompts/interpret-location';
+import { LOCATION_SLUG_PATTERN } from '@/lib/ai/prompts/summarize-metro';
 import { computeWqFreshness } from '@/lib/ai/prompts/interpret-location';
 import {
   combinedLocationStatus,
@@ -489,10 +490,15 @@ export async function getAllLocationSlugs(): Promise<string[]> {
  * issues a single single-row query.
  *
  * Returns null when the slug doesn't exist OR the location is
- * unpublished, matching getLocationDetail's visibility semantics. The
- * caller falls back to the slug literal in either case.
+ * unpublished, matching getLocationDetail's visibility semantics.
+ *
+ * SEC-8 (security audit 2026-12-01): callers must NOT fall back to the raw
+ * slug on null. The slug is attacker-controlled URL text; rendering it put
+ * arbitrary words on an official RVA James share card. Anything that isn't
+ * slug-shaped is rejected here without a DB round-trip.
  */
 export async function getLocationNameBySlug(slug: string): Promise<string | null> {
+  if (!LOCATION_SLUG_PATTERN.test(slug)) return null;
   const supabase = await createServerClient('anon');
   const { data } = await supabase
     .from('locations')

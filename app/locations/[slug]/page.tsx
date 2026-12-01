@@ -41,10 +41,10 @@ interface Props {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
   // Fetch the canonical name from the DB so new locations (migration 0017+)
-  // get proper SEO titles + social preview text. Falls back to the raw slug
-  // when the DB lookup fails or the location is unpublished — same surface
-  // as the page itself notFound()ing later in the request.
-  const name = (await getLocationNameBySlug(slug)) ?? slug;
+  // get proper SEO titles + social preview text. SEC-8: unknown slugs get a
+  // generic title, never the raw URL text — the page notFound()s anyway.
+  const name = await getLocationNameBySlug(slug);
+  if (!name) return { title: 'Location not found — RVA James' };
   return {
     title: `${name} — RVA James`,
     description: `Current James River conditions at ${name} for Richmond families.`,
