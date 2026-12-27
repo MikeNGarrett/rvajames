@@ -26,7 +26,7 @@
     "invokers-polyfill": "^1.0.4",
     "jose": "^6.2.13",
     "lucide-react": "1.21.0",
-    "next": "16.4.5",
+    "next": "16.5.3",
     "nuqs": "^2.10.2",
     "react": "19.2.7",
     "react-dom": "19.2.7",
@@ -45,18 +45,18 @@
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260621.1",
     "@eslint/eslintrc": "^3.3.7",
-    "@opennextjs/cloudflare": "1.20.13",
+    "@opennextjs/cloudflare": "1.21.2",
     "@types/node": "24.13.2",
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
     "dotenv": "^17.4.2",
     "eslint": "9.39.4",
-    "eslint-config-next": "16.4.5",
+    "eslint-config-next": "16.5.3",
     "knip": "6.42.1",
     "tsx": "4.23.15",
     "typescript": "6.0.3",
     "vite": "^8.4.6",
     "vitest": "4.1.12",
-    "wrangler": "4.152.0"
+    "wrangler": "4.177.0"
   }
 }
