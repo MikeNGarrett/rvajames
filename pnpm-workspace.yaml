@@ -28,3 +28,14 @@ overrides:
   # GHSA-6jpm-p5cq-9q44: OpenNext's build-time minifier pins an older
   # Terser 5 release. Stay on the same major and use the patched version.
   terser@5: ^5.51.3
+  # GHSA-wp8c-jm64-5g84: align Cheerio's Parse5 parser and helpers with
+  # the patched major. Adapter 8.0.0 retains Cheerio's DomHandler 5 API.
+  parse5@7: ^8.1.1
+  parse5-parser-stream@7: ^8.1.1
+  parse5-htmlparser2-tree-adapter@7: 8.0.0
+  # Leave Cheerio's DomUtils range intact: its selector adapter still needs
+  # a DomUtils 3 API. The slim entry is used by scheduled closure ingestion
+  # for agency and park sites, not for parsing visitor-supplied HTML.
+  # Cheerio's selector stack: GHSA-9j36-46c5-8qff, GHSA-4x64-245j-54h4
+  # and GHSA-2xp8-p559-r942.
+  css-what@6: ^8.1.0

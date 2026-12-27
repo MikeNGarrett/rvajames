@@ -690,6 +690,14 @@ FOLLOW-UP  react-hooks 6 warnings — 10 findings demoted to warn (task #66, 202
            then re-raise these four rules from 'warn' to 'error' in eslint.config.mjs.
            ACCEPTANCE: the 10 warnings resolved at the source; rules back to 'error'; lint clean.
 
+FOLLOW-UP  Closure HTML parser migration
+           The City of Richmond, Venture Richmond, and Friends of the James River
+           Park sources share Cheerio's slim entry. Retest when its selector
+           adapter supports the current DomUtils API, or propose a separate
+           migration to Workers' HTMLRewriter or another supported parser.
+           ACCEPTANCE: all three source fixtures and the isolated local closure
+           run preserve draft classification and deduplication.
+
 FIRST PASS COMPLETE — Codebase + dependency cleanup audit (2026-06-05)
            First-pass audit shipped as commit 1a5e46f. Full findings in
            docs/cleanup-audit-2026-06-05.md. Two surgical fixes landed:
